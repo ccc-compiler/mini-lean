@@ -401,3 +401,27 @@ fn holes_are_solved_by_unification() {
 fn an_unsolvable_hole_is_rejected() {
     assert!(mini_lean::run_source("def bad : Nat := _\n").is_err());
 }
+
+#[test]
+fn implicit_arguments_are_inserted() {
+    let out = mini_lean::run_source(
+        "def id2 {α : Type} (x : α) : α := x\n\
+         #eval id2 5\n\
+         example : id2 5 = 5 := rfl\n\
+         def const2 {α β : Type} (x : α) (y : β) : α := x\n\
+         #eval const2 1 Bool.true\n",
+    )
+    .unwrap();
+    assert_eq!(out, vec!["5", "1"]);
+}
+
+#[test]
+fn implicit_arguments_use_the_expected_type() {
+    let out = mini_lean::run_source(
+        "def id2 {α : Type} (x : α) : α := x\n\
+         def applyNat (f : Nat → Nat) (n : Nat) : Nat := f n\n\
+         #eval applyNat id2 3\n",
+    )
+    .unwrap();
+    assert_eq!(out, vec!["3"]);
+}

@@ -207,6 +207,7 @@ impl<'g> Elab<'g> {
             }
             Expr::App(f, x) => {
                 let (tf, tyf) = self.infer(f)?;
+                let (tf, tyf) = self.insert_implicits(tf, tyf)?;
                 match &*tyf {
                     Value::Pi(dom, clo, _) => {
                         let ax = self.check(x, dom)?;
@@ -314,6 +315,17 @@ impl<'g> Elab<'g> {
         term = t_app(term, head_term.clone());
         ty = self.apply_pi(&ty, &head_term)?;
         Ok(Some((term, ty)))
+    }
+
+    /// Fill the leading implicit binders of a function type with fresh
+    /// metavariables.
+    fn insert_implicits(&mut self, mut term: RTerm, mut ty: Val) -> Result<(RTerm, Val)> {
+        while let Value::Pi(dom, clo, true) = &*ty {
+            let (mt, mv) = self.new_meta(Some(dom.clone()));
+            term = t_app(term, mt);
+            ty = apply_closure(self.g, clo, mv);
+        }
+        Ok((term, ty))
     }
 
     fn apply_pi(&mut self, ty: &Val, arg: &RTerm) -> Result<Val> {
@@ -587,6 +599,7 @@ impl<'g> Elab<'g> {
             Expr::Match { scrutinee, arms } => self.check_match(scrutinee, arms, expected),
             _ => {
                 let (t, ty) = self.infer(e)?;
+                let (t, ty) = self.insert_implicits(t, ty)?;
                 if self.conv(&ty, expected) {
                     Ok(t)
                 } else {
@@ -877,15 +890,24 @@ impl<'g> Elab<'g> {
 // Command elaboration
 // ---------------------------------------------------------------------------
 
-fn wrap_pi(doms: Vec<RTerm>, body: RTerm) -> RTerm {
-    doms.into_iter().rev().fold(body, |acc, d| t_pi(d, acc))
+fn wrap_pi(doms: Vec<(RTerm, bool)>, body: RTerm) -> RTerm {
+    doms.into_iter().rev().fold(
+        body,
+        |acc, (d, imp)| {
+            if imp {
+                t_pi_impl(d, acc)
+            } else {
+                t_pi(d, acc)
+            }
+        },
+    )
 }
 
 fn wrap_lam(n: usize, body: RTerm) -> RTerm {
     (0..n).fold(body, |acc, _| t_lam(acc))
 }
 
-fn elab_params(el: &mut Elab<'_>, binders: &[Binder]) -> Result<Vec<RTerm>> {
+fn elab_params(el: &mut Elab<'_>, binders: &[Binder]) -> Result<Vec<(RTerm, bool)>> {
     let mut doms = Vec::new();
     for b in binders {
         let tyexpr =
@@ -894,7 +916,7 @@ fn elab_params(el: &mut Elab<'_>, binders: &[Binder]) -> Result<Vec<RTerm>> {
         let (tt, tty) = el.infer(tyexpr)?;
         sort_level(&tty).ok_or_else(|| Error::msg("binder type annotation is not a type"))?;
         let dv = el.eval(&tt);
-        doms.push(tt);
+        doms.push((tt, b.implicit));
         el.push(b.name.clone(), dv, None);
     }
     Ok(doms)
@@ -1216,7 +1238,14 @@ fn declare_inductive_core(
         let mut el = Elab::new(g);
         elab_params(&mut el, &all_params)?
     };
-    let name_ty = wrap_pi(param_doms.clone(), t_sort(1));
+    let name_ty = wrap_pi(
+        param_doms
+            .clone()
+            .into_iter()
+            .map(|(d, _)| (d, false))
+            .collect(),
+        t_sort(1),
+    );
     let data = InductiveData {
         params: param_count,
         ctors: Vec::new(),
