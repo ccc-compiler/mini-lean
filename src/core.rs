@@ -50,6 +50,10 @@ pub enum Value {
     Pi(Val, Closure),
     Lam(Closure),
     Nat(u64),
+    /// An inductive type applied to its parameters.
+    Induct(usize, Vec<Val>),
+    /// A constructor applied to all of its arguments (parameters first).
+    Ctor(usize, usize, Vec<Val>),
     Neutral(Neutral),
 }
 
@@ -128,11 +132,37 @@ pub enum Builtin {
     NatBeq,
 }
 
+/// Description of one constructor of an inductive type.
+#[derive(Clone, Debug)]
+pub struct CtorInfo {
+    /// Name of the constructor, without the type's namespace.
+    pub name: String,
+    /// Number of arguments, not counting the parameters of the type.
+    pub arity: usize,
+    /// Index of the recursive argument, if the constructor has one.
+    pub rec_index: Option<usize>,
+}
+
+/// Static information about an inductive type.
+#[derive(Clone, Debug)]
+pub struct InductiveData {
+    /// Number of parameters of the type former.
+    pub params: usize,
+    pub ctors: Vec<CtorInfo>,
+}
+
 #[derive(Debug)]
 pub enum ConstKind {
     Def(RTerm),
     Axiom,
     Builtin(Builtin),
+    /// The type former of an inductive type.
+    Inductive(InductiveData),
+    /// A constructor of an inductive type.
+    Constructor(InductiveData, usize),
+    /// The recursor of an inductive type; `level` is the universe of the
+    /// motive (`0` for `Prop`, `1` for `Type`).
+    Recursor(InductiveData, Level),
 }
 
 #[derive(Debug)]
@@ -351,6 +381,20 @@ impl Global {
         Ok(self.add_full(name, ty, ConstKind::Def(body), 0, auto_vars))
     }
 
+    /// Declare a constant with an explicit kind (used for inductive types).
+    pub fn add_const(
+        &mut self,
+        name: &str,
+        ty: RTerm,
+        kind: ConstKind,
+        auto_vars: Vec<String>,
+    ) -> Result<usize> {
+        if self.names.contains_key(name) {
+            return Err(Error::msg(format!("`{}` has already been declared", name)));
+        }
+        Ok(self.add_full(name, ty, kind, 0, auto_vars))
+    }
+
     pub fn add_axiom(&mut self, name: &str, ty: RTerm, auto_vars: Vec<String>) -> Result<usize> {
         if self.names.contains_key(name) {
             return Err(Error::msg(format!("`{}` has already been declared", name)));
@@ -405,6 +449,11 @@ pub fn eval(g: &Global, env: &Env, t: &Term) -> Val {
 pub fn apply(g: &Global, f: Val, x: Val) -> Val {
     match &*f {
         Value::Lam(cl) => eval(g, &cl.env.extend(x), &cl.body),
+        Value::Induct(id, params) => {
+            let mut args = params.clone();
+            args.push(x);
+            eval_const(g, *id, args)
+        }
         Value::Neutral(n) => match n {
             Neutral::Const(c, args) => {
                 let mut new_args = args.clone();
@@ -432,6 +481,23 @@ fn eval_const(g: &Global, id: usize, args: Vec<Val>) -> Val {
             v
         }
         ConstKind::Axiom => Rc::new(Value::Neutral(Neutral::Const(id, args))),
+        ConstKind::Inductive(_) => Rc::new(Value::Induct(id, args)),
+        ConstKind::Constructor(data, index) => {
+            let total = data.params + data.ctors[*index].arity;
+            if args.len() == total {
+                Rc::new(Value::Ctor(id, *index, args))
+            } else {
+                Rc::new(Value::Neutral(Neutral::Const(id, args)))
+            }
+        }
+        ConstKind::Recursor(data, _level) => {
+            let total = data.params + data.ctors.len() + 2;
+            if args.len() == total {
+                reduce_recursor(g, id, data, &args)
+            } else {
+                Rc::new(Value::Neutral(Neutral::Const(id, args)))
+            }
+        }
         ConstKind::Builtin(_) => {
             if args.len() == def.arity {
                 reduce_builtin(g, id, &args)
@@ -440,6 +506,35 @@ fn eval_const(g: &Global, id: usize, args: Vec<Val>) -> Val {
             }
         }
     }
+}
+
+/// Reduce an applied recursor when the scrutinee is a constructor value.
+///
+/// The recursor takes the parameters, the motive, one branch per constructor
+/// and finally the scrutinee.  Applying it to `c a_1 .. a_n` reduces to the
+/// matching branch applied to `a_1 .. a_n` and the induction hypothesis.
+fn reduce_recursor(g: &Global, id: usize, data: &InductiveData, args: &[Val]) -> Val {
+    let stuck = || Rc::new(Value::Neutral(Neutral::Const(id, args.to_vec())));
+    let p = data.params;
+    let branches = &args[p + 1..p + 1 + data.ctors.len()];
+    let scrutinee = &args[p + 1 + data.ctors.len()];
+    let Value::Ctor(_, index, ctor_args) = &**scrutinee else {
+        return stuck();
+    };
+    let info = &data.ctors[*index];
+    let ctor_args = &ctor_args[p..];
+    let branch = branches[*index].clone();
+    let mut v = branch;
+    for a in ctor_args {
+        v = apply(g, v, a.clone());
+    }
+    if let Some(rec_index) = info.rec_index {
+        let mut call: Vec<Val> = args[..p + 1 + data.ctors.len()].to_vec();
+        call.push(ctor_args[rec_index].clone());
+        let ih = eval_const(g, id, call);
+        v = apply(g, v, ih);
+    }
+    v
 }
 
 fn reduce_builtin(g: &Global, id: usize, args: &[Val]) -> Val {
@@ -505,6 +600,20 @@ pub fn quote(g: &Global, depth: usize, v: &Val) -> RTerm {
             let body = apply_closure(g, cl, fresh);
             t_lam(quote(g, depth + 1, &body))
         }
+        Value::Induct(id, params) => {
+            let mut t = t_const(*id);
+            for a in params {
+                t = t_app(t, quote(g, depth, a));
+            }
+            t
+        }
+        Value::Ctor(id, _, args) => {
+            let mut t = t_const(*id);
+            for a in args {
+                t = t_app(t, quote(g, depth, a));
+            }
+            t
+        }
         Value::Neutral(n) => quote_neutral(g, depth, n),
     }
 }
@@ -558,6 +667,12 @@ pub fn conv(g: &Global, c: &mut ConvCtx, a: &Val, b: &Val) -> bool {
                 &apply_closure(g, c1, v.clone()),
                 &apply_closure(g, c2, v),
             )
+        }
+        (Value::Induct(i1, p1), Value::Induct(i2, p2)) => {
+            i1 == i2 && p1.iter().zip(p2.iter()).all(|(a, b)| conv(g, c, a, b))
+        }
+        (Value::Ctor(id1, i1, a1), Value::Ctor(id2, i2, a2)) => {
+            id1 == id2 && i1 == i2 && a1.iter().zip(a2.iter()).all(|(a, b)| conv(g, c, a, b))
         }
         (Value::Neutral(n1), Value::Neutral(n2)) => conv_neutral(g, c, n1, n2),
         _ => false,
@@ -630,6 +745,20 @@ pub fn quote_abstract(
                 target_level,
                 found,
             ))
+        }
+        Value::Induct(id, params) => {
+            let mut t = t_const(*id);
+            for a in params {
+                t = t_app(t, quote_abstract(g, depth, a, target, target_level, found));
+            }
+            t
+        }
+        Value::Ctor(id, _, args) => {
+            let mut t = t_const(*id);
+            for a in args {
+                t = t_app(t, quote_abstract(g, depth, a, target, target_level, found));
+            }
+            t
         }
         Value::Neutral(n) => quote_abstract_neutral(g, depth, n, target, target_level, found),
     }

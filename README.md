@@ -17,8 +17,12 @@ syntax:
 - `section` / `variable` blocks: declarations inside a section automatically
   take the section variables as parameters, and section lemmas apply those
   variables automatically
-- `structure` declarations (records) with a constructor, projections, the
-  computation axioms and eta, plus dot notation `r.field`
+- `inductive` declarations with **definitional** recursors (`Name.rec` into
+  `Prop`, `Name.recType` into `Type`), so functions can be defined by
+  structural recursion
+- `structure` declarations (single-constructor inductives): projections are
+  definitions, fields may depend on earlier fields, plus dot notation `r.field`
+- `match` expressions, compiled to the recursor of the scrutinee's type
 - a built-in prelude (`src/prelude.lean`) with Church-encoded logic: `And`,
   `Or`, `Not`, `Exists`, `Iff`, `True`, `False`, `Ne`, and a `classical` axiom
 - `#check` and `#eval`
@@ -131,6 +135,7 @@ Notable restrictions (intentionally, to keep the engine micro-sized):
 - `examples/ring.lean` — ring theory: cancellation, `neg_neg`, `mul_zero`,
   `mul_neg`, and friends
 - `examples/structures.lean` — records, projections, eta, dot notation
+- `examples/inductive.lean` — inductive types, recursors, pattern matching
 - `examples/pythagoras.lean` — the Pythagorean theorem (arithmetic and
   inner-product-space forms)
 - `examples/ftc.lean` — the Fundamental Theorem of Calculus

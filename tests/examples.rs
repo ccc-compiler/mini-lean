@@ -174,13 +174,25 @@ fn structure_fields_may_depend_on_parameters() {
 }
 
 #[test]
-fn dependent_structure_fields_are_rejected() {
-    // Projections are opaque, so a field depending on an earlier field could
-    // not be given a well-typed computation axiom.
-    assert!(mini_lean::run_source(
-        "structure Sigma (α : Type) (β : α → Type) where { fst : α, snd : β fst }\n",
+fn dependent_structure_fields_are_supported() {
+    mini_lean::run_source(
+        "structure Sigma (α : Type) (β : α → Type) where { fst : α, snd : β fst }\n\
+         example (α : Type) (β : α → Type) (a : α) (b : β a) :\n\
+           Eq α (Sigma.fst α β (Sigma.mk α β a b)) a := rfl\n\
+         example (α : Type) (β : α → Type) (a : α) (b : β a) :\n\
+           Eq (β a) (Sigma.snd α β (Sigma.mk α β a b)) b := rfl\n",
     )
-    .is_err());
+    .unwrap();
+}
+
+#[test]
+fn structure_projections_compute_definitionally() {
+    mini_lean::run_source(
+        "structure Pair (α β : Type) where { fst : α, snd : β }\n\
+         example (α β : Type) (a : α) (b : β) :\n\
+           Eq α (Pair.fst α β (Pair.mk α β a b)) a := rfl\n",
+    )
+    .unwrap();
 }
 
 #[test]
@@ -297,4 +309,80 @@ fn documentation_examples_typecheck() {
         }
     }
     assert!(checked > 0, "no documentation examples found");
+}
+
+#[test]
+fn inductive_types_have_definitional_recursors() {
+    let out = mini_lean::run_source(
+        "def length (α : Type) (l : List α) : Nat :=\n\
+           List.recType α (fun _ => Nat) 0 (fun a l ih => Nat.succ ih) l\n\
+         #eval length Nat (List.cons Nat 1 (List.cons Nat 2 (List.nil Nat)))\n",
+    )
+    .unwrap();
+    assert_eq!(out, vec!["2"]);
+}
+
+#[test]
+fn inductive_types_can_be_declared_by_the_user() {
+    let out = mini_lean::run_source(
+        "inductive Colour where {\n\
+           red : Colour,\n\
+           green : Colour\n\
+         }\n\
+         def flip (c : Colour) : Colour :=\n\
+           Colour.recType (fun _ => Colour) Colour.green Colour.red c\n\
+         #eval flip Colour.red\n",
+    )
+    .unwrap();
+    assert_eq!(out, vec!["Colour.green"]);
+}
+
+#[test]
+fn pattern_matching_compiles_to_the_recursor() {
+    let out = mini_lean::run_source(
+        "def head (α : Type) (l : List α) : Option α :=\n\
+           match l with\n\
+           | List.nil => Option.none α\n\
+           | List.cons a t => Option.some α a\n\
+         #eval head Nat (List.cons Nat 7 (List.nil Nat))\n",
+    )
+    .unwrap();
+    assert_eq!(out, vec!["Option.some Nat 7"]);
+}
+
+#[test]
+fn constructors_must_return_the_inductive_type() {
+    assert!(mini_lean::run_source("inductive Bad where { c : Nat }\n",).is_err());
+}
+
+#[test]
+fn a_match_needs_a_case_for_every_constructor() {
+    assert!(mini_lean::run_source(
+        "def head (α : Type) (l : List α) : Option α :=\n\
+           match l with\n\
+           | List.cons a t => Option.some α a\n",
+    )
+    .is_err());
+}
+
+#[test]
+fn prop_recursors_eliminate_into_propositions() {
+    mini_lean::run_source(
+        "theorem h (l : List Nat) : True :=\n\
+           List.rec Nat (fun l : List Nat => True) (fun p hp => hp) (fun a l ih => ih) l\n",
+    )
+    .unwrap();
+}
+
+#[test]
+fn match_on_a_constructor_computes() {
+    let out = mini_lean::run_source(
+        "def isEmpty (α : Type) (l : List α) : Prop :=\n\
+           match l with\n\
+           | List.nil => True\n\
+           | List.cons a t => False\n\
+         theorem nil_is_empty (α : Type) : isEmpty α (List.nil α) := fun p hp => hp\n",
+    )
+    .unwrap();
+    assert!(out.is_empty());
 }

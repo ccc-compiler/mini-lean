@@ -9,7 +9,8 @@ mathlib 級系統，需要依序補上什麼。
 
 | 缺什麼 | 影響 |
 | --- | --- |
-| 使用者定義的歸納型別與 recursor | 無法定義 `List`、`Polynomial`（內建多項式）、`Subtype`、`Sigma` 等；`structure` 只能做「公理化的記錄」，且欄位不可依賴先前欄位 |
+| `Nat` 的 recursor | `Nat`/`Bool` 是內建常數（字面值會實際計算），因此無法對 Nat 做歸納證明 |
+| 宇宙多態 | recursor 分成 `Name.rec`（`Prop`）與 `Name.recType`（`Type`）兩個，而不是單一多態的 `Name.rec` |
 | 隱含參數 / 推論變數 | 每個引理都要手寫所有參數；`Pair.fst α β p` 這類呼叫冗長 |
 | typeclass / instance 搜尋 | 代數階層（group / ring / field）無法模組化；只能用 `section` 變數硬寫 |
 | quotient type | 無法用商建構 `Int`、`Rat`、`Real`（Cauchy 序列取商）、多項式環 |
@@ -39,22 +40,33 @@ mathlib 級系統，需要依序補上什麼。
 
 ## 後續工作（建議順序）
 
-1. **歸納型別 + recursor**
-   這是最關鍵的一步：讓 `List`、`Fin`、`Sigma`、`Or`/`And`/`Exists` 變成真正
-   的歸納型別，`structure` 也能升級成有計算規則的 record（於是依賴欄位可用）。
-   需要：kernel 支援歸納型別的項與值、recursor 的生成、陽性檢查、模式比對與
-   終止性檢查。
-2. **隱含參數 + typeclass**
-   有了隱含參數，`structure` 就能像 Lean 一樣把運算與律打包，取代目前到處
-   手寫 `add` / `mul` 的 section 變數。
+1. ~~**歸納型別 + recursor**~~ ✅ 已完成
+   kernel 已支援 `Value::Induct` / `Value::Ctor` 與 `Inductive` / `Constructor` /
+   `Recursor` 三種常數種類；`inductive` 指令會產生**可定義化計算**的 recursor
+   （`Name.rec` 進入 `Prop`、`Name.recType` 進入 `Type`）；`structure` 已改為
+   「單建構子的歸納型別」，因此投影是定義（`rfl` 可證），且支援依賴欄位；
+   `match` 會編譯成 recursor 應用。
+   尚未完成：陽性檢查、索引歸納型別、依賴比對、`Nat` 的 recursor。
+2. **隱含參數 + typeclass**（下一步）
+   設計草案：
+   * kernel 的 `Term::Pi` 需要帶一個「是否隱含」的旗標，讓隱含參數在值層級
+     仍可辨識（否則 elaborator 一旦把型別求值成值就會遺失資訊）；
+   * elaborator 需要**元變數（metavariable）與 unification**：遇到隱含參數時
+     建立一個待解的洞，再用後續顯式參數的型別（例如 `id 5` 的 `Nat`）回填；
+   * typeclass 需要 instance 登錄表 + 依目標型別做搜尋（需要 unification 與
+     backtracking）。
+   有了這些，`structure` 就能像 Lean 一樣把運算與律打包，取代目前到處手寫
+   `add` / `mul` 的 section 變數。
 3. **quotient type**
    用來建構 `Int`、`Rat`、`Real`（Cauchy 序列）、多項式環，並支援
    quotient soundness。
 4. **戰術擴充**：`apply`、`have`、`calc`、`induction`、`cases`、`simp`、
-   `ring`、`linarith`。
+   `ring`、`linarith`（其中 `cases` / `induction` 需要 recursor 的支援，現在
+   已經具備基礎）。
 5. **從零建構分析**：極限與連續、`Real` 的完备性、導數、Riemann 積分，然後
    `examples/ftc.lean` 中的 `FTC_part1` 與 `deriv_sub_eq_zero_constant` 就能
    從公理降級為定理。
+   前提：`Real` 需要 quotient（建構 Cauchy 序列的商）與完备性公理。
 6. **從零建構複分析**：整函數、Cauchy 積分定理、Liouville 定理，然後
    `examples/fta.lean` 中的 `liouville` 與 `poly_inv_*` 也能降級為定理。
 7. **效能**：快取正規化結果、`opaque` 宣告、heartbeat 限制、平行化。

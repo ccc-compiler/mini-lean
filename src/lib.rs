@@ -10,7 +10,7 @@ use std::path::Path;
 
 use ast::{Binder, Command};
 use core::Global;
-use elab::{elab_axiom_type, elab_definition, elab_structure, elab_theorem, Elab};
+use elab::{elab_axiom_type, elab_definition, elab_inductive, elab_structure, elab_theorem, Elab};
 use error::{Error, Result};
 use pretty::pp_value;
 
@@ -146,6 +146,16 @@ impl Driver {
                 let vars = self.active_vars();
                 let auto = self.active_names()?;
                 elab_structure(&mut self.g, &vars, &auto, name, params, fields)?;
+                Ok(None)
+            }
+            Command::Inductive {
+                name,
+                params,
+                ctors,
+            } => {
+                let vars = self.active_vars();
+                let auto = self.active_names()?;
+                elab_inductive(&mut self.g, &vars, &auto, name, params, ctors)?;
                 Ok(None)
             }
             Command::Axiom { name, binders, ty } => {

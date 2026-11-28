@@ -48,6 +48,15 @@ pub enum Tactic {
 }
 
 #[derive(Clone, Debug)]
+pub struct MatchArm {
+    /// Name of the constructor this arm matches.
+    pub ctor: String,
+    /// Names bound to the constructor arguments.
+    pub binders: Vec<String>,
+    pub body: Expr,
+}
+
+#[derive(Clone, Debug)]
 pub enum Expr {
     Var(String),
     Sort(Sort),
@@ -65,6 +74,10 @@ pub enum Expr {
         body: Box<Expr>,
     },
     By(Vec<Tactic>),
+    Match {
+        scrutinee: Box<Expr>,
+        arms: Vec<MatchArm>,
+    },
     Hole,
 }
 
@@ -101,5 +114,10 @@ pub enum Command {
         name: String,
         params: Vec<Binder>,
         fields: Vec<(String, Expr)>,
+    },
+    Inductive {
+        name: String,
+        params: Vec<Binder>,
+        ctors: Vec<(String, Expr)>,
     },
 }

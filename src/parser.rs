@@ -160,6 +160,37 @@ impl Parser {
                 }
                 Ok(Command::Variable(binders))
             }
+            Tok::Inductive => {
+                self.bump();
+                let name = self.ident()?;
+                let params = self.parse_binders()?;
+                self.expect(Tok::Where, "expected `where` after inductive name")?;
+                self.expect(Tok::LBrace, "expected `{` after `where`")?;
+                let mut ctors = Vec::new();
+                loop {
+                    if self.eat(&Tok::RBrace) {
+                        break;
+                    }
+                    let cname = self.ident()?;
+                    self.expect(Tok::Colon, "expected `:` in constructor")?;
+                    let cty = self.parse_expr()?;
+                    ctors.push((cname, cty));
+                    if self.eat(&Tok::Comma) || self.eat(&Tok::Semicolon) {
+                        continue;
+                    }
+                    self.expect(Tok::RBrace, "expected `}` after constructors")?;
+                    break;
+                }
+                if ctors.is_empty() {
+                    let (l, c) = self.here();
+                    return Err(Error::at(l, c, "inductive needs at least one constructor"));
+                }
+                Ok(Command::Inductive {
+                    name,
+                    params,
+                    ctors,
+                })
+            }
             Tok::Structure => {
                 self.bump();
                 let name = self.ident()?;
@@ -492,6 +523,7 @@ impl Parser {
             }
             Tok::Fun => self.parse_fun(),
             Tok::By => self.parse_by(),
+            Tok::Match => self.parse_match(),
             Tok::Forall => self.parse_forall(),
             other => {
                 let (l, c) = self.here();
@@ -552,6 +584,36 @@ impl Parser {
         self.expect(Tok::FatArrow, "expected `=>`")?;
         let body = self.parse_expr()?;
         Ok(Expr::Lam(binders, Box::new(body)))
+    }
+
+    fn parse_match(&mut self) -> Result<Expr> {
+        self.bump(); // match
+        let scrutinee = self.parse_expr()?;
+        self.expect(Tok::With, "expected `with` after match scrutinee")?;
+        let mut arms = Vec::new();
+        while self.eat(&Tok::Bar) {
+            let ctor = self.ident()?;
+            let mut binders = Vec::new();
+            while let Tok::Ident(s) = self.peek().clone() {
+                self.bump();
+                binders.push(s);
+            }
+            self.expect(Tok::FatArrow, "expected `=>` in match arm")?;
+            let body = self.parse_expr()?;
+            arms.push(MatchArm {
+                ctor,
+                binders,
+                body,
+            });
+        }
+        if arms.is_empty() {
+            let (l, c) = self.here();
+            return Err(Error::at(l, c, "`match` needs at least one arm"));
+        }
+        Ok(Expr::Match {
+            scrutinee: Box::new(scrutinee),
+            arms,
+        })
     }
 
     fn parse_by(&mut self) -> Result<Expr> {

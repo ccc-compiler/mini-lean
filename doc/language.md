@@ -13,7 +13,8 @@
 | `axiom name binders : type` | 公理（只宣告型別） |
 | `section [name]` … `end [name]` | 區段；區段內的變數會自動成為參數 |
 | `variable binders` | 在目前區段加入變數 |
-| `structure name binders where { field : type, … }` | 記錄型別 |
+| `structure name binders where { field : type, … }` | 記錄型別（單建構子的歸納型別） |
+| `inductive name binders where { ctor : type, … }` | 歸納型別 |
 | `#check term` | 印出推導出的型別 |
 | `#eval term` | 印出正規化後的值 |
 
@@ -60,6 +61,7 @@ def f3 (α : Type) (β : α → Type) (a : α) : β a := default_of α β a
 | `a + b`、`a - b`、`a * b`、`a / b`、`a ^ b` | Nat 運算（見限制） |
 | `let x := e; body`、`let x : T := e; body` | 區域綁定 |
 | `by t1; t2; …` | tactic 區塊 |
+| `match e with \| ctor x … => body` | 模式匹配（編譯成 recursor） |
 | `_` | 洞（僅用於宣告的隱含綁定） |
 
 Pi 型別可寫成前綴式或箭頭式：
@@ -145,9 +147,99 @@ end Group
 `use_one_mul` 的實際型別是 `(G) (mul) (one) (inv) (one_mul) → (a : G) → …`，
 因此離開區段後仍可安全使用。
 
-## 5. `structure`
+## 5. `inductive`
 
-`structure` 產生一個「類別」的型別與其 API：
+`inductive` 宣告歸納型別，並自動產生**可定義化計算的 recursor**：
+
+```lean
+inductive Colour where {
+  red : Colour,
+  green : Colour,
+  blue : Colour
+}
+```
+
+產生的常數：
+
+| 名稱 | 型別 |
+| --- | --- |
+| `Colour` | `Type` |
+| `Colour.red` / `.green` / `.blue` | 建構子 |
+| `Colour.rec` | motive 進入 `Prop` 的 recursor |
+| `Colour.recType` | motive 進入 `Type` 的 recursor |
+
+`Colour.rec` 的型別如下（三個建構子各一個分支）：
+
+```
+Colour.rec : (motive : Colour → Prop) →
+  motive Colour.red → motive Colour.green → motive Colour.blue →
+  (c : Colour) → motive c
+```
+
+recursor 套用到建構子時會**定義化地**歸約，因此可以直接用它定義遞迴函式：
+
+```lean
+inductive Colour where {
+  red : Colour,
+  green : Colour,
+  blue : Colour
+}
+def flip (c : Colour) : Colour :=
+  Colour.recType (fun _ => Colour) Colour.green Colour.red Colour.blue c
+
+#eval flip Colour.red
+```
+
+`Prop` 版本的 recursor 可用來做歸納證明：
+
+```lean
+inductive Colour where {
+  red : Colour,
+  green : Colour,
+  blue : Colour
+}
+theorem colour_cases (c : Colour) :
+    Or (Eq Colour c Colour.red)
+       (Or (Eq Colour c Colour.green) (Eq Colour c Colour.blue)) :=
+  Colour.rec
+    (fun c => Or (Eq Colour c Colour.red)
+       (Or (Eq Colour c Colour.green) (Eq Colour c Colour.blue)))
+    (Or.inl (Eq Colour Colour.red Colour.red)
+      (Or (Eq Colour Colour.red Colour.green) (Eq Colour Colour.red Colour.blue))
+      (Eq.refl Colour Colour.red))
+    (Or.inr (Eq Colour Colour.green Colour.red)
+      (Or (Eq Colour Colour.green Colour.green) (Eq Colour Colour.green Colour.blue))
+      (Or.inl (Eq Colour Colour.green Colour.green)
+        (Eq Colour Colour.green Colour.blue)
+        (Eq.refl Colour Colour.green)))
+    (Or.inr (Eq Colour Colour.blue Colour.red)
+      (Or (Eq Colour Colour.blue Colour.green) (Eq Colour Colour.blue Colour.blue))
+      (Or.inr (Eq Colour Colour.blue Colour.green)
+        (Eq Colour Colour.blue Colour.blue)
+        (Eq.refl Colour Colour.blue)))
+    c
+```
+
+建構子可以帶一個**遞迴引數**（型別為 `Name params`），recursor 便會多出歸納假設：
+
+```lean
+inductive Stack (α : Type) where {
+  empty : Stack α,
+  push : α → Stack α → Stack α
+}
+
+def size (α : Type) (s : Stack α) : Nat :=
+  Stack.recType α (fun _ => Nat) 0 (fun a s ih => Nat.succ ih) s
+
+#eval size Nat (Stack.push Nat 1 (Stack.push Nat 2 (Stack.empty Nat)))
+```
+
+（`ih` 就是歸納假設，`motive s`。）
+
+## 6. `structure`
+
+`structure` 是「單建構子的歸納型別」，因此投影是**定義**（可由 `rfl` 檢查），
+欄位也可以依賴先前的欄位：
 
 ```lean
 structure Pair (α β : Type) where {
@@ -167,6 +259,28 @@ structure Pair (α β : Type) where {
 | `Pair.fst_mk` | `… → Eq α (Pair.fst α β (Pair.mk α β a b)) a` |
 | `Pair.snd_mk` | `… → Eq β (Pair.snd α β (Pair.mk α β a b)) b` |
 | `Pair.eta` | `… → Eq (Pair α β) (Pair.mk α β (Pair.fst α β p) (Pair.snd α β p)) p` |
+
+投影以 recursor 定義，所以計算律是定義性的：
+
+```lean
+structure Pair (α β : Type) where {
+  fst : α,
+  snd : β
+}
+example (α β : Type) (a : α) (b : β) :
+    Eq α (Pair.fst α β (Pair.mk α β a b)) a := rfl
+```
+
+依賴欄位也可用：
+
+```lean
+structure Sigma (α : Type) (β : α → Type) where {
+  fst : α,
+  snd : β fst
+}
+example (α : Type) (β : α → Type) (a : α) (b : β a) :
+    Eq (β a) (Sigma.snd α β (Sigma.mk α β a b)) b := rfl
+```
 
 另外支援點記法 `p.fst`（等價於 `Pair.fst α β p`，參數由 `p` 的型別推得）：
 
@@ -191,10 +305,31 @@ structure Monoid where {
 end M
 ```
 
-限制：欄位**不可**依賴先前欄位（投影是不透明公理，依賴欄位無法給出型別正確的
-計算公理）；欄位可以依賴參數與區段變數。
+限制：欄位可依賴參數、區段變數與先前欄位；`eta` 仍以公理形式給出（它無法由
+`rfl` 得到）。
 
-## 6. Prelude
+## 7. `match`（模式匹配）
+
+`match` 會被編譯成該歸納型別的 recursor（motive 為常數 motive `fun _ => T`），
+所以每個分支都必須產生同樣的型別 `T`，而且必須涵蓋所有建構子。若建構子有
+遞迴引數，其分支會額外多一個歸納假設 `ih`：
+
+```lean
+def head (α : Type) (l : List α) : Option α :=
+  match l with
+  | List.nil => Option.none α
+  | List.cons a t => Option.some α a
+
+#eval head Nat (List.cons Nat 7 (List.nil Nat))
+```
+
+注意 `match` 只能用在有預期型別的位置（`def` / `theorem` 的宣告型別、
+`example` 的型別），因為 motive 需要知道結果型別所在的宇宙。
+
+`match` 的結果是**可定義化計算**的： scrutinee 是建構子時，整個匹配會歸約成
+對應分支的值。
+
+## 8. Prelude
 
 每個檔案在解析前會先載入 `src/prelude.lean`，其中用 Church 編碼定義了：
 
@@ -209,6 +344,7 @@ end M
 | `Iff p q` | `And (p → q) (q → p)` |
 | `Ne α a b` | `Not (Eq α a b)` |
 | `classical` | 公理：`(p : Prop) → Not (Not p) → p` |
+| `List`、`Option` | prelude 中的歸納型別（含 recursor） |
 
 並提供引理：`False.elim`、`Not.elim`、`And.intro/left/right/elim`、
 `Or.inl/inr/elim`、`Exists.intro/elim`、`Iff.intro/mp/mpr`、`byContradiction`。
@@ -221,7 +357,7 @@ example : Exists Nat (fun n => n = 0) :=
 example (p : Prop) (h : Not (Not p)) : p := byContradiction p h
 ```
 
-## 7. 內建型別與運算
+## 9. 內建型別與運算
 
 | 名稱 | 說明 |
 | --- | --- |
@@ -243,11 +379,12 @@ example (p : Prop) (h : Not (Not p)) : p := byContradiction p h
 #eval Nat.beq 3 3
 ```
 
-## 8. 限制
+## 10. 限制
 
-- 沒有使用者定義的歸納型別與 recursor（`Nat`/`Bool`/`Eq` 為內建）。
-- 沒有隱含參數、typeclass、instance 搜尋；`structure` 的投影要手動給參數
-  （或用點記法）。
+- `Nat` 與 `Bool` 是內建的常數（`Nat` 沒有 recursor，因此無法對 Nat 做歸納）；
+  其他歸納型別可用 `inductive` 宣告。
+- 沒有隱含參數、typeclass、instance 搜尋；`structure` / `inductive` 的參數要
+  手動給出（或用點記法）。
 - 沒有 quotient type、proof irrelevance、function extensionality；`classical`
   是 prelude 中唯一宣告的邏輯公理。
 - 沒有遞迴定義（宣告時名字尚未進入環境）。

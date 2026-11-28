@@ -24,6 +24,16 @@ pub fn pp_value(g: &Global, v: &Val) -> String {
 fn max_free_level(g: &Global, v: &Val, fresh: &mut usize) -> usize {
     match &**v {
         Value::Sort(_) | Value::Nat(_) => 0,
+        Value::Induct(_, params) => params
+            .iter()
+            .map(|a| max_free_level(g, a, fresh))
+            .max()
+            .unwrap_or(0),
+        Value::Ctor(_, _, args) => args
+            .iter()
+            .map(|a| max_free_level(g, a, fresh))
+            .max()
+            .unwrap_or(0),
         Value::Neutral(n) => max_free_neutral(g, n, fresh),
         Value::Pi(dom, cl) => {
             let d = max_free_level(g, dom, fresh);
@@ -86,6 +96,22 @@ fn pp(g: &Global, ctx: &mut Pp, v: &Val, prec: u8) -> String {
     match &**v {
         Value::Sort(l) => format_sort(*l),
         Value::Nat(n) => n.to_string(),
+        Value::Induct(id, params) => {
+            let mut s = g.consts[*id].name.clone();
+            for a in params {
+                s.push(' ');
+                s.push_str(&pp(g, ctx, a, 3));
+            }
+            s
+        }
+        Value::Ctor(id, _, args) => {
+            let mut s = g.consts[*id].name.clone();
+            for a in args {
+                s.push(' ');
+                s.push_str(&pp(g, ctx, a, 3));
+            }
+            s
+        }
         Value::Neutral(n) => pp_neutral(g, ctx, n, prec),
         Value::Pi(dom, cl) => {
             let (lvl, name) = fresh(ctx);
@@ -163,6 +189,8 @@ fn pp_neutral(g: &Global, ctx: &mut Pp, n: &Neutral, prec: u8) -> String {
 fn occurs(g: &Global, v: &Val, level: usize, fresh: &mut usize) -> bool {
     match &**v {
         Value::Sort(_) | Value::Nat(_) => false,
+        Value::Induct(_, params) => params.iter().any(|a| occurs(g, a, level, fresh)),
+        Value::Ctor(_, _, args) => args.iter().any(|a| occurs(g, a, level, fresh)),
         Value::Neutral(n) => occurs_neutral(g, n, level, fresh),
         Value::Pi(d, cl) => {
             if occurs(g, d, level, fresh) {

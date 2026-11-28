@@ -48,3 +48,14 @@ theorem Not.elim (p q : Prop) (h : Not p) (hp : p) : q :=
 -- separate from proofs that genuinely need it.
 axiom classical : (p : Prop) → Not (Not p) → p
 theorem byContradiction (p : Prop) (h : Not (Not p)) : p := classical p h
+
+-- Inductive types with definitional recursors.
+inductive List (α : Type) where {
+  nil : List α,
+  cons : α → List α → List α
+}
+
+inductive Option (α : Type) where {
+  none : Option α,
+  some : α → Option α
+}

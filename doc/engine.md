@@ -40,8 +40,11 @@ Sort(l) | Pi(dom, closure) | Lam(closure) | Nat(n) | Neutral(...)
   `i` 對應的值。
 * `Neutral` 是 `Var(level)`、`App(neutral, value)`、`Const(id, args)` 三種中性
   形式，用來表示無法展開的項（例如公理、含有自由變數的項）。
+* `Value::Induct(id, params)` 是套用了參數的歸納型別；`Value::Ctor(id, index,
+  args)` 是套用完整的建構子。
 * `Global` 是常數表：`ConstDef { name, ty, kind, arity, auto_vars }`。
-  `kind` 分為 `Def(body)`、`Axiom`、`Builtin(op)`。
+  `kind` 分為 `Def(body)`、`Axiom`、`Builtin(op)`、`Inductive(data)`、
+  `Constructor(data, index)`、`Recursor(data, level)`。
 
 ## 定義相等（conversion）
 
@@ -67,11 +70,43 @@ de Bruijn 索引；pretty printer 也依 level 命名，因此 `max_free_level` 
 `core::quote_abstract` 是 `rw` 的關鍵：它在 quotation 的同時，把所有與目標
 **定義相等**的子值換成一個新變數，得到 motive `λ x, …`。
 
+## 歸納型別與 recursor
+
+`inductive` 宣告會在 kernel 中加入三種常數：
+
+* 型別本體 `Name`：類型為 `(params) → Type`，求值後是 `Value::Induct`；
+* 建構子 `Name.ctor`：類型為 `(params) → (args) → Name params`，套用完所有
+  引數後求值為 `Value::Ctor`；
+* recursor `Name.rec` / `Name.recType`：motive 分別進入 `Prop` 與 `Type`。
+
+recursor 的引數配置是「參數 → motive → 各建構子的分支 → 被消去項」。套用到
+建構子 `c a₁ … aₙ` 時，`core::reduce_recursor` 會：
+
+1. 取出對應建構子的分支 `br`；
+2. 若建構子有遞迴引數（位於 `a_k`），先遞迴呼叫 recursor 得到歸納假設
+   `m a_k`；
+3. 回傳 `br a₁ … aₙ ih`。
+
+因此 recursor 的計算是**定義化**的，`List.recType … (List.cons a l)` 會直接
+歸約成分支的結果。
+
+## `match` 的編譯
+
+`elab::check_match` 把模式匹配編譯成 recursor 的應用：
+
+* motive 是常數 motive `fun _ => T`（`T` 為宣告的結果型別）；
+* 每個分支是 `fun 引數… ih => 主體`，其中 `ih` 的型別也是 `T`；
+* 分支必須依建構子順序排列，且涵蓋所有建構子。
+
+motive 所在的宇宙（`Prop` 或 `Type`）由 `Elab::universe` 追蹤：在
+`elab_definition` / `elab_theorem` 中由宣告型別的型別決定。
+
 ## 內建 prelude（`core::Global::new`）
 
 `Nat`、`Bool`、`Bool.true/false`、`Eq`、`Eq.refl`、`Eq.symm`、`Eq.trans`、
 `Eq.rec`，以及 `Nat.add/mul/sub/div/pow/succ/beq`（`Builtin` 型態，會實際
-計算）。`Eq.rec` 的型別為
+計算）。另外 `src/prelude.lean` 用 mini-lean 語法定義了邏輯庫，以及 `List`
+與 `Option` 兩個歸納型別。`Eq.rec` 的型別為
 
 ```text
 Eq.rec : (α : Type) → (m : α → Prop) → (a b : α) → m a → Eq α a b → m b

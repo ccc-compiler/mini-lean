@@ -124,7 +124,33 @@ theorem twice : f (f a) = a := by rw [h, h]
 end S
 ```
 
-## 8. `structure`（記錄）
+## 8. 歸納型別與模式匹配
+
+```lean
+inductive Colour where {
+  red : Colour,
+  green : Colour,
+  blue : Colour
+}
+
+def flip (c : Colour) : Colour :=
+  Colour.recType (fun _ => Colour) Colour.green Colour.red Colour.blue c
+
+#eval flip Colour.red
+```
+
+`match` 會編譯成 recursor：
+
+```lean
+def head (α : Type) (l : List α) : Option α :=
+  match l with
+  | List.nil => Option.none α
+  | List.cons a t => Option.some α a
+
+#eval head Nat (List.cons Nat 7 (List.nil Nat))
+```
+
+## 9. `structure`（記錄）
 
 ```lean
 structure Pair (α β : Type) where {
@@ -162,13 +188,13 @@ theorem left_id_from_comm (m : Monoid) (comm : (a b : M) → op a b = op b a) (a
 end M
 ```
 
-## 9. 群論與環論
+## 10. 群論與環論
 
 * `examples/group.lean`：由乘法律推出 `inv (inv a) = a`、逆元唯一性、
   `inv (a * b) = inv b * inv a`。
 * `examples/ring.lean`：推出 `zero_add`、`add_right_neg`、`neg_neg`、
   `add_left_cancel`、`mul_zero`、`zero_mul`、`mul_neg`。
 
-## 10. 三大定理
+## 11. 三大定理
 
 見 [theorems.md](theorems.md)。
