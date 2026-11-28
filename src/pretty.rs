@@ -1,0 +1,147 @@
+use std::rc::Rc;
+
+use crate::core::*;
+
+struct Pp {
+    names: Vec<(usize, String)>,
+    next: usize,
+}
+
+pub fn pp_value(g: &Global, v: &Val) -> String {
+    let mut ctx = Pp {
+        names: Vec::new(),
+        next: 0,
+    };
+    pp(g, &mut ctx, v, 0)
+}
+
+fn fresh(ctx: &mut Pp) -> (usize, String) {
+    let lvl = ctx.next;
+    ctx.next += 1;
+    (lvl, format!("x{}", lvl))
+}
+
+fn lookup_name(ctx: &Pp, level: usize) -> String {
+    for (l, n) in ctx.names.iter().rev() {
+        if *l == level {
+            return n.clone();
+        }
+    }
+    format!("v{}", level)
+}
+
+fn format_sort(l: Level) -> String {
+    match l {
+        0 => "Prop".to_string(),
+        1 => "Type".to_string(),
+        n => format!("Type {}", n - 1),
+    }
+}
+
+fn pp(g: &Global, ctx: &mut Pp, v: &Val, prec: u8) -> String {
+    match &**v {
+        Value::Sort(l) => format_sort(*l),
+        Value::Nat(n) => n.to_string(),
+        Value::Neutral(n) => pp_neutral(g, ctx, n, prec),
+        Value::Pi(dom, cl) => {
+            let (lvl, name) = fresh(ctx);
+            ctx.names.push((lvl, name.clone()));
+            let body = apply_closure(g, cl, Rc::new(Value::Neutral(Neutral::Var(lvl))));
+            let mut checker = 1_000_000_000usize;
+            let dependent = occurs(g, &body, lvl, &mut checker);
+            let body_s = pp(g, ctx, &body, 0);
+            ctx.names.pop();
+            let dom_s = pp(g, ctx, dom, 2);
+            let s = if dependent {
+                format!("({} : {}) → {}", name, dom_s, body_s)
+            } else {
+                format!("{} → {}", dom_s, body_s)
+            };
+            if prec > 1 {
+                format!("({})", s)
+            } else {
+                s
+            }
+        }
+        Value::Lam(cl) => {
+            let (lvl, name) = fresh(ctx);
+            ctx.names.push((lvl, name.clone()));
+            let body = apply_closure(g, cl, Rc::new(Value::Neutral(Neutral::Var(lvl))));
+            let body_s = pp(g, ctx, &body, 0);
+            ctx.names.pop();
+            let s = format!("fun {} => {}", name, body_s);
+            if prec > 0 {
+                format!("({})", s)
+            } else {
+                s
+            }
+        }
+    }
+}
+
+fn flatten<'a>(n: &'a Neutral, out: &mut Vec<&'a Val>) -> &'a Neutral {
+    match n {
+        Neutral::App(f, x) => {
+            let head = flatten(f, out);
+            out.push(x);
+            head
+        }
+        _ => n,
+    }
+}
+
+fn pp_neutral(g: &Global, ctx: &mut Pp, n: &Neutral, prec: u8) -> String {
+    let mut app_args: Vec<&Val> = Vec::new();
+    let head = flatten(n, &mut app_args);
+
+    let (head_s, mut args): (String, Vec<&Val>) = match head {
+        Neutral::Var(l) => (lookup_name(ctx, *l), Vec::new()),
+        Neutral::Const(c, cargs) => (g.consts[*c].name.clone(), cargs.iter().collect::<Vec<_>>()),
+        Neutral::App(..) => unreachable!(),
+    };
+    args.extend(app_args);
+
+    if args.is_empty() {
+        return head_s;
+    }
+    let mut s = head_s;
+    for a in args {
+        s.push(' ');
+        s.push_str(&pp(g, ctx, a, 3));
+    }
+    if prec > 2 {
+        format!("({})", s)
+    } else {
+        s
+    }
+}
+
+fn occurs(g: &Global, v: &Val, level: usize, fresh: &mut usize) -> bool {
+    match &**v {
+        Value::Sort(_) | Value::Nat(_) => false,
+        Value::Neutral(n) => occurs_neutral(g, n, level, fresh),
+        Value::Pi(d, cl) => {
+            if occurs(g, d, level, fresh) {
+                return true;
+            }
+            let f = Rc::new(Value::Neutral(Neutral::Var(*fresh)));
+            *fresh += 1;
+            let body = apply_closure(g, cl, f);
+            occurs(g, &body, level, fresh)
+        }
+        Value::Lam(cl) => {
+            let f = Rc::new(Value::Neutral(Neutral::Var(*fresh)));
+            *fresh += 1;
+            let body = apply_closure(g, cl, f);
+            occurs(g, &body, level, fresh)
+        }
+    }
+}
+
+fn occurs_neutral(g: &Global, n: &Neutral, level: usize, fresh: &mut usize) -> bool {
+    match n {
+        Neutral::Var(l) => *l == level,
+        Neutral::App(f, x) => occurs_neutral(g, f, level, fresh) || occurs(g, x, level, fresh),
+        Neutral::Const(_, args) => args.iter().any(|a| occurs(g, a, level, fresh)),
+    }
+}

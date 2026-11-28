@@ -1,0 +1,483 @@
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use crate::error::{Error, Result};
+
+pub type Level = u32;
+pub type RTerm = Rc<Term>;
+pub type Val = Rc<Value>;
+
+#[derive(Debug)]
+pub enum Term {
+    Sort(Level),
+    Var(u32),
+    Pi(RTerm, RTerm),
+    Lam(RTerm),
+    App(RTerm, RTerm),
+    Let(RTerm, RTerm),
+    Const(usize),
+    Lit(u64),
+}
+
+pub fn t_sort(l: Level) -> RTerm {
+    Rc::new(Term::Sort(l))
+}
+pub fn t_var(i: u32) -> RTerm {
+    Rc::new(Term::Var(i))
+}
+pub fn t_pi(a: RTerm, b: RTerm) -> RTerm {
+    Rc::new(Term::Pi(a, b))
+}
+pub fn t_lam(b: RTerm) -> RTerm {
+    Rc::new(Term::Lam(b))
+}
+pub fn t_app(f: RTerm, x: RTerm) -> RTerm {
+    Rc::new(Term::App(f, x))
+}
+pub fn t_let(v: RTerm, b: RTerm) -> RTerm {
+    Rc::new(Term::Let(v, b))
+}
+pub fn t_const(c: usize) -> RTerm {
+    Rc::new(Term::Const(c))
+}
+pub fn t_lit(n: u64) -> RTerm {
+    Rc::new(Term::Lit(n))
+}
+
+#[derive(Debug)]
+pub enum Value {
+    Sort(Level),
+    Pi(Val, Closure),
+    Lam(Closure),
+    Nat(u64),
+    Neutral(Neutral),
+}
+
+#[derive(Clone, Debug)]
+pub struct Closure {
+    pub env: Env,
+    pub body: RTerm,
+}
+
+#[derive(Clone, Debug)]
+pub enum Neutral {
+    Var(usize),
+    App(Rc<Neutral>, Val),
+    Const(usize, Vec<Val>),
+}
+
+#[derive(Clone, Debug)]
+pub struct Env(Option<Rc<EnvNode>>);
+
+#[derive(Debug)]
+struct EnvNode {
+    prev: Env,
+    val: Val,
+    len: usize,
+}
+
+impl Default for Env {
+    fn default() -> Self {
+        Env::new()
+    }
+}
+
+impl Env {
+    pub fn new() -> Env {
+        Env(None)
+    }
+    pub fn len(&self) -> usize {
+        self.0.as_ref().map_or(0, |n| n.len)
+    }
+    pub fn is_empty(&self) -> bool {
+        self.0.is_none()
+    }
+    pub fn extend(&self, v: Val) -> Env {
+        Env(Some(Rc::new(EnvNode {
+            prev: self.clone(),
+            val: v,
+            len: self.len() + 1,
+        })))
+    }
+    pub fn get(&self, idx: u32) -> Val {
+        let mut cur = &self.0;
+        let mut i = idx as usize;
+        loop {
+            match cur {
+                Some(node) => {
+                    if i == 0 {
+                        return node.val.clone();
+                    }
+                    i -= 1;
+                    cur = &node.prev.0;
+                }
+                None => panic!("de Bruijn index {} out of range", idx),
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum Builtin {
+    NatAdd,
+    NatMul,
+    NatSub,
+    NatDiv,
+    NatPow,
+    NatSucc,
+    NatBeq,
+}
+
+#[derive(Debug)]
+pub enum ConstKind {
+    Def(RTerm),
+    Axiom,
+    Builtin(Builtin),
+}
+
+#[derive(Debug)]
+pub struct ConstDef {
+    pub name: String,
+    pub ty: RTerm,
+    pub kind: ConstKind,
+    pub arity: usize,
+}
+
+#[derive(Debug)]
+pub struct Global {
+    pub consts: Vec<ConstDef>,
+    pub names: HashMap<String, usize>,
+    pub nat: usize,
+    pub bool_ty: usize,
+    pub btrue: usize,
+    pub bfalse: usize,
+    pub eq: usize,
+    pub eq_refl: usize,
+    pub nat_add: usize,
+    pub nat_mul: usize,
+    pub nat_sub: usize,
+    pub nat_div: usize,
+    pub nat_pow: usize,
+    pub nat_succ: usize,
+    pub nat_beq: usize,
+}
+
+impl Default for Global {
+    fn default() -> Self {
+        Global::new()
+    }
+}
+
+impl Global {
+    pub fn new() -> Global {
+        let mut g = Global {
+            consts: Vec::new(),
+            names: HashMap::new(),
+            nat: 0,
+            bool_ty: 0,
+            btrue: 0,
+            bfalse: 0,
+            eq: 0,
+            eq_refl: 0,
+            nat_add: 0,
+            nat_mul: 0,
+            nat_sub: 0,
+            nat_div: 0,
+            nat_pow: 0,
+            nat_succ: 0,
+            nat_beq: 0,
+        };
+
+        let nat = g.add("Nat", t_sort(1), ConstKind::Axiom, 0);
+        g.nat = nat;
+        let bool_ty = g.add("Bool", t_sort(1), ConstKind::Axiom, 0);
+        g.bool_ty = bool_ty;
+        let btrue = g.add("Bool.true", t_const(bool_ty), ConstKind::Axiom, 0);
+        g.btrue = btrue;
+        let bfalse = g.add("Bool.false", t_const(bool_ty), ConstKind::Axiom, 0);
+        g.bfalse = bfalse;
+
+        // Eq : (α : Type) → α → α → Prop
+        let eq_ty = t_pi(t_sort(1), t_pi(t_var(0), t_pi(t_var(1), t_sort(0))));
+        let eq = g.add("Eq", eq_ty, ConstKind::Axiom, 0);
+        g.eq = eq;
+
+        // Eq.refl : (α : Type) → (a : α) → Eq α a a
+        let refl_ty = t_pi(
+            t_sort(1),
+            t_pi(
+                t_var(0),
+                t_app(t_app(t_app(t_const(eq), t_var(1)), t_var(0)), t_var(0)),
+            ),
+        );
+        let eq_refl = g.add("Eq.refl", refl_ty, ConstKind::Axiom, 0);
+        g.eq_refl = eq_refl;
+
+        let nn = t_const(nat);
+        let mk_bin = |g: &mut Global, name: &str, b: Builtin| -> usize {
+            let ty = t_pi(nn.clone(), t_pi(nn.clone(), nn.clone()));
+            g.add(name, ty, ConstKind::Builtin(b), 2)
+        };
+        let id = mk_bin(&mut g, "Nat.add", Builtin::NatAdd);
+        g.nat_add = id;
+        let id = mk_bin(&mut g, "Nat.mul", Builtin::NatMul);
+        g.nat_mul = id;
+        let id = mk_bin(&mut g, "Nat.sub", Builtin::NatSub);
+        g.nat_sub = id;
+        let id = mk_bin(&mut g, "Nat.div", Builtin::NatDiv);
+        g.nat_div = id;
+        let id = mk_bin(&mut g, "Nat.pow", Builtin::NatPow);
+        g.nat_pow = id;
+
+        let succ_ty = t_pi(nn.clone(), nn.clone());
+        let id = g.add("Nat.succ", succ_ty, ConstKind::Builtin(Builtin::NatSucc), 1);
+        g.nat_succ = id;
+        let beq_ty = t_pi(nn.clone(), t_pi(nn.clone(), t_const(bool_ty)));
+        let id = g.add("Nat.beq", beq_ty, ConstKind::Builtin(Builtin::NatBeq), 2);
+        g.nat_beq = id;
+
+        g
+    }
+
+    fn add(&mut self, name: &str, ty: RTerm, kind: ConstKind, arity: usize) -> usize {
+        let id = self.consts.len();
+        self.names.insert(name.to_string(), id);
+        self.consts.push(ConstDef {
+            name: name.to_string(),
+            ty,
+            kind,
+            arity,
+        });
+        id
+    }
+
+    pub fn add_def(&mut self, name: &str, ty: RTerm, body: RTerm) -> Result<usize> {
+        if self.names.contains_key(name) {
+            return Err(Error::msg(format!("`{}` has already been declared", name)));
+        }
+        Ok(self.add(name, ty, ConstKind::Def(body), 0))
+    }
+
+    pub fn add_axiom(&mut self, name: &str, ty: RTerm) -> Result<usize> {
+        if self.names.contains_key(name) {
+            return Err(Error::msg(format!("`{}` has already been declared", name)));
+        }
+        Ok(self.add(name, ty, ConstKind::Axiom, 0))
+    }
+
+    pub fn const_type(&self, id: usize) -> Val {
+        eval(self, &Env::new(), &self.consts[id].ty)
+    }
+}
+
+pub fn eval(g: &Global, env: &Env, t: &Term) -> Val {
+    match t {
+        Term::Sort(l) => Rc::new(Value::Sort(*l)),
+        Term::Var(i) => env.get(*i),
+        Term::Pi(a, b) => Rc::new(Value::Pi(
+            eval(g, env, a),
+            Closure {
+                env: env.clone(),
+                body: b.clone(),
+            },
+        )),
+        Term::Lam(b) => Rc::new(Value::Lam(Closure {
+            env: env.clone(),
+            body: b.clone(),
+        })),
+        Term::App(f, x) => apply(g, eval(g, env, f), eval(g, env, x)),
+        Term::Let(v, b) => {
+            let vv = eval(g, env, v);
+            eval(g, &env.extend(vv), b)
+        }
+        Term::Const(c) => eval_const(g, *c, Vec::new()),
+        Term::Lit(n) => Rc::new(Value::Nat(*n)),
+    }
+}
+
+pub fn apply(g: &Global, f: Val, x: Val) -> Val {
+    match &*f {
+        Value::Lam(cl) => eval(g, &cl.env.extend(x), &cl.body),
+        Value::Neutral(n) => match n {
+            Neutral::Const(c, args) => {
+                let mut new_args = args.clone();
+                new_args.push(x);
+                eval_const(g, *c, new_args)
+            }
+            _ => Rc::new(Value::Neutral(Neutral::App(Rc::new((*n).clone()), x))),
+        },
+        _ => panic!("attempted to apply a non-function value"),
+    }
+}
+
+pub fn apply_closure(g: &Global, cl: &Closure, v: Val) -> Val {
+    eval(g, &cl.env.extend(v), &cl.body)
+}
+
+fn eval_const(g: &Global, id: usize, args: Vec<Val>) -> Val {
+    let def = &g.consts[id];
+    match &def.kind {
+        ConstKind::Def(body) => {
+            let mut v = eval(g, &Env::new(), body);
+            for a in &args {
+                v = apply(g, v, a.clone());
+            }
+            v
+        }
+        ConstKind::Axiom => Rc::new(Value::Neutral(Neutral::Const(id, args))),
+        ConstKind::Builtin(_) => {
+            if args.len() == def.arity {
+                reduce_builtin(g, id, &args)
+            } else {
+                Rc::new(Value::Neutral(Neutral::Const(id, args)))
+            }
+        }
+    }
+}
+
+fn reduce_builtin(g: &Global, id: usize, args: &[Val]) -> Val {
+    let b = match &g.consts[id].kind {
+        ConstKind::Builtin(b) => *b,
+        _ => unreachable!(),
+    };
+    let stuck = || Rc::new(Value::Neutral(Neutral::Const(id, args.to_vec())));
+    match b {
+        Builtin::NatAdd => match (&*args[0], &*args[1]) {
+            (Value::Nat(a), Value::Nat(c)) => Rc::new(Value::Nat(a.wrapping_add(*c))),
+            _ => stuck(),
+        },
+        Builtin::NatMul => match (&*args[0], &*args[1]) {
+            (Value::Nat(a), Value::Nat(c)) => Rc::new(Value::Nat(a.wrapping_mul(*c))),
+            _ => stuck(),
+        },
+        Builtin::NatSub => match (&*args[0], &*args[1]) {
+            (Value::Nat(a), Value::Nat(c)) => Rc::new(Value::Nat(a.saturating_sub(*c))),
+            _ => stuck(),
+        },
+        Builtin::NatDiv => match (&*args[0], &*args[1]) {
+            (Value::Nat(a), Value::Nat(c)) => {
+                if *c == 0 {
+                    Rc::new(Value::Nat(0))
+                } else {
+                    Rc::new(Value::Nat(a / c))
+                }
+            }
+            _ => stuck(),
+        },
+        Builtin::NatPow => match (&*args[0], &*args[1]) {
+            (Value::Nat(a), Value::Nat(c)) => {
+                Rc::new(Value::Nat(a.wrapping_pow((*c).min(u32::MAX as u64) as u32)))
+            }
+            _ => stuck(),
+        },
+        Builtin::NatSucc => match &*args[0] {
+            Value::Nat(a) => Rc::new(Value::Nat(a.wrapping_add(1))),
+            _ => stuck(),
+        },
+        Builtin::NatBeq => match (&*args[0], &*args[1]) {
+            (Value::Nat(a), Value::Nat(c)) => {
+                let t = if a == c { g.btrue } else { g.bfalse };
+                Rc::new(Value::Neutral(Neutral::Const(t, Vec::new())))
+            }
+            _ => stuck(),
+        },
+    }
+}
+
+pub fn quote(g: &Global, depth: usize, v: &Val) -> RTerm {
+    match &**v {
+        Value::Sort(l) => t_sort(*l),
+        Value::Nat(n) => t_lit(*n),
+        Value::Pi(dom, cl) => {
+            let fresh = Rc::new(Value::Neutral(Neutral::Var(depth)));
+            let body = apply_closure(g, cl, fresh);
+            t_pi(quote(g, depth, dom), quote(g, depth + 1, &body))
+        }
+        Value::Lam(cl) => {
+            let fresh = Rc::new(Value::Neutral(Neutral::Var(depth)));
+            let body = apply_closure(g, cl, fresh);
+            t_lam(quote(g, depth + 1, &body))
+        }
+        Value::Neutral(n) => quote_neutral(g, depth, n),
+    }
+}
+
+fn quote_neutral(g: &Global, depth: usize, n: &Neutral) -> RTerm {
+    match n {
+        Neutral::Var(level) => {
+            debug_assert!(*level < depth, "quoting a free variable");
+            t_var((depth - 1 - *level) as u32)
+        }
+        Neutral::App(f, x) => t_app(quote_neutral(g, depth, f), quote(g, depth, x)),
+        Neutral::Const(c, args) => {
+            let mut t = t_const(*c);
+            for a in args {
+                t = t_app(t, quote(g, depth, a));
+            }
+            t
+        }
+    }
+}
+
+pub struct ConvCtx {
+    pub next: usize,
+}
+
+pub fn conv(g: &Global, c: &mut ConvCtx, a: &Val, b: &Val) -> bool {
+    match (&**a, &**b) {
+        (Value::Sort(x), Value::Sort(y)) => x == y,
+        (Value::Nat(x), Value::Nat(y)) => x == y,
+        (Value::Pi(d1, c1), Value::Pi(d2, c2)) => {
+            if !conv(g, c, d1, d2) {
+                return false;
+            }
+            let lvl = c.next;
+            c.next += 1;
+            let v = Rc::new(Value::Neutral(Neutral::Var(lvl)));
+            conv(
+                g,
+                c,
+                &apply_closure(g, c1, v.clone()),
+                &apply_closure(g, c2, v),
+            )
+        }
+        (Value::Lam(c1), Value::Lam(c2)) => {
+            let lvl = c.next;
+            c.next += 1;
+            let v = Rc::new(Value::Neutral(Neutral::Var(lvl)));
+            conv(
+                g,
+                c,
+                &apply_closure(g, c1, v.clone()),
+                &apply_closure(g, c2, v),
+            )
+        }
+        (Value::Neutral(n1), Value::Neutral(n2)) => conv_neutral(g, c, n1, n2),
+        _ => false,
+    }
+}
+
+fn conv_neutral(g: &Global, c: &mut ConvCtx, a: &Neutral, b: &Neutral) -> bool {
+    match (a, b) {
+        (Neutral::Var(x), Neutral::Var(y)) => x == y,
+        (Neutral::App(f1, x1), Neutral::App(f2, x2)) => {
+            conv_neutral(g, c, f1, f2) && conv(g, c, x1, x2)
+        }
+        (Neutral::Const(c1, args1), Neutral::Const(c2, args2)) => {
+            c1 == c2
+                && args1.len() == args2.len()
+                && args1
+                    .iter()
+                    .zip(args2.iter())
+                    .all(|(a, b)| conv(g, c, a, b))
+        }
+        _ => false,
+    }
+}
+
+pub fn sort_level(v: &Val) -> Option<Level> {
+    match &**v {
+        Value::Sort(l) => Some(*l),
+        _ => None,
+    }
+}

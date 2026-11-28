@@ -1,0 +1,18 @@
+[package]
+name = "mini-lean"
+version = "0.1.0"
+edition = "2021"
+description = "A tiny, fast Lean-like dependently typed proof engine"
+
+[lib]
+name = "mini_lean"
+path = "src/lib.rs"
+
+[[bin]]
+name = "mini-lean"
+path = "src/main.rs"
+
+[profile.release]
+lto = true
+codegen-units = 1
+opt-level = 3
