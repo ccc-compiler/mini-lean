@@ -45,6 +45,19 @@ Sort(l) | Pi(dom, closure) | Lam(closure) | Nat(n) | Neutral(...)
 * `Global` 是常數表：`ConstDef { name, ty, kind, arity, auto_vars }`。
   `kind` 分為 `Def(body)`、`Axiom`、`Builtin(op)`、`Inductive(data)`、
   `Constructor(data, index)`、`Recursor(data, level)`。
+* `Term::Pi` / `Value::Pi` 帶一個「隱含繫結」旗標；`Term::Meta` / `Value::Meta`
+  是 elaboration 時期的 metavariable（進入環境前必須被 zonk 掉）。
+
+## Metavariable 與 unification
+
+Elaborator 維護一張 metavariable 表（`Elab::metas`）。conversion 在比較時若
+遇到 meta，就把它**指派**成另一側（先做 occurs check 防止循環）。宣告完成後
+以 `zonk` 把已解的 meta 代換掉（解在更深的繫結下要重新編號），未解的 meta
+是錯誤。最後 `check_core_term` 在 **term 層級**重新型別檢查每個宣告的型別與
+主體，確保任何（包含由 unification 產生的）項都不會帶著型別錯誤進入環境。
+
+隱含參數就是靠這套機制：應用位置遇到隱含 Pi 時插入 meta（`insert_implicits`），
+再由實際引數的型別或預期型別求解。
 
 ## 定義相等（conversion）
 

@@ -47,22 +47,19 @@ mathlib 級系統，需要依序補上什麼。
    「單建構子的歸納型別」，因此投影是定義（`rfl` 可證），且支援依賴欄位；
    `match` 會編譯成 recursor 應用。
    尚未完成：陽性檢查、索引歸納型別、依賴比對、`Nat` 的 recursor。
-2. **隱含參數 + typeclass**（下一步）
-   設計草案：
-   * kernel 的 `Term::Pi` 需要帶一個「是否隱含」的旗標，讓隱含參數在值層級
-     仍可辨識（否則 elaborator 一旦把型別求值成值就會遺失資訊）；
-   * elaborator 需要**元變數（metavariable）與 unification**：遇到隱含參數時
-     建立一個待解的洞，再用後續顯式參數的型別（例如 `id 5` 的 `Nat`）回填；
-   * typeclass 需要 instance 登錄表 + 依目標型別做搜尋（需要 unification 與
-     backtracking）。
-   有了這些，`structure` 就能像 Lean 一樣把運算與律打包，取代目前到處手寫
-   `add` / `mul` 的 section 變數。
+2. **隱含參數 + typeclass** — 隱含參數 ✅ 已完成；typeclass 尚未實作
+   已完成：`Term::Pi` / `Value::Pi` 帶隱含旗標；elaborator 有 metavariable 表
+   與 unification（conv 時指派、occurs check、zonk）；隱含參數在應用位置自動
+   插入並求解；`_` 洞；`apply` tactic；term 層級的型別檢查器
+   （`check_core_term`）確保任何宣告進入環境前都通過 kernel 檢查。
+   尚未完成：typeclass / instance 搜尋（需要 instance 登錄表 + 依目標型別
+   搜尋與 backtracking）、命名參數（`(α := T)`）、`rw` 對隱含參數引理的
+   高階匹配。
 3. **quotient type**
    用來建構 `Int`、`Rat`、`Real`（Cauchy 序列）、多項式環，並支援
    quotient soundness。
-4. **戰術擴充**：`apply`、`have`、`calc`、`induction`、`cases`、`simp`、
-   `ring`、`linarith`（其中 `cases` / `induction` 需要 recursor 的支援，現在
-   已經具備基礎）。
+4. **戰術擴充**：`apply` ✅、其餘尚缺：`have`、`calc`、`induction`、`cases`、
+   `simp`、`ring`、`linarith`（`cases` / `induction` 的 recursor 基礎已具備）。
 5. **從零建構分析**：極限與連續、`Real` 的完备性、導數、Riemann 積分，然後
    `examples/ftc.lean` 中的 `FTC_part1` 與 `deriv_sub_eq_zero_constant` 就能
    從公理降級為定理。
