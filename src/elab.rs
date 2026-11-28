@@ -12,6 +12,14 @@ pub struct Binding {
     pub value: Option<Val>,
 }
 
+struct RewriteInfo {
+    alpha: RTerm,
+    motive: RTerm,
+    source: RTerm,
+    target: RTerm,
+    eq: RTerm,
+}
+
 pub struct Elab<'g> {
     pub g: &'g Global,
     pub ctx: Vec<Binding>,
@@ -36,6 +44,10 @@ impl<'g> Elab<'g> {
 
     fn eval(&self, t: &RTerm) -> Val {
         eval(self.g, &self.env(), t)
+    }
+
+    pub fn eval_term(&self, t: &RTerm) -> Val {
+        self.eval(t)
     }
 
     fn push(&mut self, name: Option<String>, ty: Val, value: Option<Val>) {
@@ -71,6 +83,47 @@ impl<'g> Elab<'g> {
         self.g.const_type(id)
     }
 
+    /// Instantiate a constant, automatically applying any section variables
+    /// that are currently in scope.  This is what makes lemmas declared inside
+    /// a `section ... end` usable without repeating the section parameters.
+    fn instantiate_constant(&mut self, id: usize) -> Result<(RTerm, Val)> {
+        let auto = self.g.consts[id].auto_vars.clone();
+        let mut term = t_const(id);
+        let mut ty = self.const_type(id);
+        for var in auto {
+            let Some((idx, local_ty, _)) = self.lookup(&var) else {
+                break;
+            };
+            let (dom, clo) = match &*ty {
+                Value::Pi(d, c) => (d.clone(), c.clone()),
+                _ => break,
+            };
+            if !self.conv(&local_ty, &dom) {
+                break;
+            }
+            let arg = t_var(idx);
+            let av = self.eval(&arg);
+            ty = apply_closure(self.g, &clo, av);
+            term = t_app(term, arg);
+        }
+        Ok((term, ty))
+    }
+
+    /// Push surface binders into the local context. Used by `#check` and
+    /// `#eval` inside a section.
+    pub fn push_binders(&mut self, binders: &[Binder]) -> Result<()> {
+        for b in binders {
+            let tyexpr =
+                b.ty.as_ref()
+                    .ok_or_else(|| Error::msg("variable requires a type annotation"))?;
+            let (tt, tty) = self.infer(tyexpr)?;
+            sort_level(&tty).ok_or_else(|| Error::msg("variable type annotation is not a type"))?;
+            let dv = self.eval(&tt);
+            self.push(b.name.clone(), dv, None);
+        }
+        Ok(())
+    }
+
     pub fn infer(&mut self, e: &Expr) -> Result<(RTerm, Val)> {
         match e {
             Expr::Var(name) => {
@@ -78,8 +131,7 @@ impl<'g> Elab<'g> {
                     return Ok((t_var(idx), ty));
                 }
                 if let Some(&id) = self.g.names.get(name) {
-                    let ty = self.const_type(id);
-                    return Ok((t_const(id), ty));
+                    return self.instantiate_constant(id);
                 }
                 Err(Error::msg(format!("unknown identifier `{}`", name)))
             }
@@ -128,8 +180,13 @@ impl<'g> Elab<'g> {
                 value,
                 body,
             } => self.infer_let(name, ty, value, body),
-            Expr::By(Tactic::Exact(e)) => self.infer(e),
-            Expr::By(_) => Err(Error::msg("cannot infer the type of a tactic proof")),
+            Expr::By(ts) => {
+                if let [Tactic::Exact(e)] = &ts[..] {
+                    self.infer(e)
+                } else {
+                    Err(Error::msg("cannot infer the type of a tactic proof"))
+                }
+            }
             Expr::Hole => Err(Error::msg("cannot infer the type of `_`")),
         }
     }
@@ -247,7 +304,7 @@ impl<'g> Elab<'g> {
                 body,
             } => self.check_let(name, ty, value, body, expected),
             Expr::Var(name) if name == "rfl" => self.elab_rfl(expected),
-            Expr::By(t) => self.check_tactic(t, expected),
+            Expr::By(ts) => self.check_tactics(ts, expected),
             _ => {
                 let (t, ty) = self.infer(e)?;
                 if self.conv(&ty, expected) {
@@ -339,11 +396,32 @@ impl<'g> Elab<'g> {
         Ok(t_let(vterm, bterm))
     }
 
-    fn check_tactic(&mut self, t: &Tactic, expected: &Val) -> Result<RTerm> {
+    fn check_tactics(&mut self, ts: &[Tactic], expected: &Val) -> Result<RTerm> {
+        let Some(t) = ts.first() else {
+            return Err(Error::msg("empty tactic block"));
+        };
+        let rest = &ts[1..];
         match t {
-            Tactic::Rfl => self.elab_rfl(expected),
-            Tactic::Exact(e) => self.check(e, expected),
+            Tactic::Rfl => {
+                if !rest.is_empty() {
+                    return Err(Error::msg("`rfl` closes the goal; remove trailing tactics"));
+                }
+                self.elab_rfl(expected)
+            }
+            Tactic::Exact(e) => {
+                if !rest.is_empty() {
+                    return Err(Error::msg(
+                        "`exact` closes the goal; remove trailing tactics",
+                    ));
+                }
+                self.check(e, expected)
+            }
             Tactic::Assumption => {
+                if !rest.is_empty() {
+                    return Err(Error::msg(
+                        "`assumption` closes the goal; remove trailing tactics",
+                    ));
+                }
                 for (i, b) in self.ctx.iter().enumerate().rev() {
                     if self.conv(&b.ty, expected) {
                         let idx = (self.ctx.len() - 1 - i) as u32;
@@ -355,7 +433,128 @@ impl<'g> Elab<'g> {
                     pp_value(self.g, expected)
                 )))
             }
+            Tactic::Symm => self.tac_symm(rest, expected),
+            Tactic::Rw(rules) => self.tac_rw(rules, rest, expected),
         }
+    }
+
+    fn tac_symm(&mut self, rest: &[Tactic], expected: &Val) -> Result<RTerm> {
+        let (alpha, a, b) = match &**expected {
+            Value::Neutral(Neutral::Const(c, args)) if *c == self.g.eq && args.len() == 3 => {
+                (args[0].clone(), args[1].clone(), args[2].clone())
+            }
+            _ => {
+                return Err(Error::msg(format!(
+                    "symm failed: goal is not an equality, but {}",
+                    pp_value(self.g, expected)
+                )))
+            }
+        };
+        let new_expected = Rc::new(Value::Neutral(Neutral::Const(
+            self.g.eq,
+            vec![alpha.clone(), b.clone(), a.clone()],
+        )));
+        let p = self.check_tactics(rest, &new_expected)?;
+        let d = self.ctx.len();
+        let proof = t_app(
+            t_app(
+                t_app(
+                    t_app(t_const(self.g.eq_symm), quote(self.g, d, &alpha)),
+                    quote(self.g, d, &b),
+                ),
+                quote(self.g, d, &a),
+            ),
+            p,
+        );
+        Ok(proof)
+    }
+
+    fn tac_rw(&mut self, rules: &[RwRule], rest: &[Tactic], expected: &Val) -> Result<RTerm> {
+        let Some(rule) = rules.first() else {
+            if rest.is_empty() {
+                return self.elab_rfl(expected);
+            }
+            return self.check_tactics(rest, expected);
+        };
+        let (new_expected, info) = self.rewrite_once(rule, expected)?;
+        let p = self.tac_rw(&rules[1..], rest, &new_expected)?;
+        let proof = t_app(
+            t_app(
+                t_app(
+                    t_app(
+                        t_app(t_app(t_const(self.g.eq_rec), info.alpha), info.motive),
+                        info.source,
+                    ),
+                    info.target,
+                ),
+                p,
+            ),
+            info.eq,
+        );
+        Ok(proof)
+    }
+
+    fn rewrite_once(&mut self, rule: &RwRule, expected: &Val) -> Result<(Val, RewriteInfo)> {
+        let (ht, hty) = self.infer(&rule.expr)?;
+        let (alpha, lhs, rhs) = match &*hty {
+            Value::Neutral(Neutral::Const(c, args)) if *c == self.g.eq && args.len() == 3 => {
+                (args[0].clone(), args[1].clone(), args[2].clone())
+            }
+            _ => {
+                return Err(Error::msg(format!(
+                    "rw expects an equality, got {}",
+                    pp_value(self.g, &hty)
+                )))
+            }
+        };
+
+        let d = self.ctx.len();
+        let (target, replacement, eq) = if rule.reverse {
+            // h : lhs = rhs, rewrite rhs to lhs
+            (rhs.clone(), lhs.clone(), ht)
+        } else {
+            // h : lhs = rhs, rewrite lhs to rhs; transport uses Eq.symm h
+            let sym = t_app(
+                t_app(
+                    t_app(
+                        t_app(t_const(self.g.eq_symm), quote(self.g, d, &alpha)),
+                        quote(self.g, d, &lhs),
+                    ),
+                    quote(self.g, d, &rhs),
+                ),
+                ht,
+            );
+            (lhs.clone(), rhs.clone(), sym)
+        };
+
+        let target_level = self.ctx.len();
+        let mut found = false;
+        let body = quote_abstract(
+            self.g,
+            self.ctx.len() + 1,
+            expected,
+            &target,
+            target_level,
+            &mut found,
+        );
+        if !found {
+            return Err(Error::msg(format!(
+                "rw failed: did not find `{}` in the goal",
+                pp_value(self.g, &target)
+            )));
+        }
+        let motive = t_lam(body);
+        let mval = self.eval(&motive);
+        let new_expected = apply(self.g, mval, replacement.clone());
+
+        let info = RewriteInfo {
+            alpha: quote(self.g, d, &alpha),
+            motive,
+            source: quote(self.g, d, &replacement),
+            target: quote(self.g, d, &target),
+            eq,
+        };
+        Ok((new_expected, info))
     }
 
     fn elab_rfl(&self, expected: &Val) -> Result<RTerm> {

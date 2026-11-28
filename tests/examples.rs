@@ -80,3 +80,53 @@ fn dependent_pi_types() {
     )
     .unwrap();
 }
+
+#[test]
+fn rewriting_works() {
+    mini_lean::run_source(
+        "axiom f : Nat → Nat\n\
+         axiom h : f 0 = 1\n\
+         example : f 0 = 1 := by rw [h]\n\
+         example : 1 = f 0 := by rw [← h]\n\
+         example (a b c : Nat) (h1 : a = b) (h2 : b = c) : a = c := by\n\
+           rw [h1, h2]\n",
+    )
+    .unwrap();
+}
+
+#[test]
+fn rewriting_rejects_absent_pattern() {
+    assert!(mini_lean::run_source(
+        "axiom f : Nat → Nat\naxiom h : f 0 = 1\nexample : f 1 = 1 := by rw [h]\n"
+    )
+    .is_err());
+}
+
+#[test]
+fn symm_tactic_works() {
+    mini_lean::run_source("example (a b : Nat) (h : a = b) : b = a := by symm; exact h\n").unwrap();
+}
+
+#[test]
+fn eq_trans_works() {
+    mini_lean::run_source(
+        "example (a b c : Nat) (h1 : a = b) (h2 : b = c) : a = c :=\n\
+           Eq.trans Nat a b c h1 h2\n",
+    )
+    .unwrap();
+}
+
+#[test]
+fn sections_auto_apply_variables() {
+    mini_lean::run_source(
+        "section S\n\
+         variable (α : Type)\n\
+         variable (f : α → α)\n\
+         variable (a : α)\n\
+         axiom h : f a = a\n\
+         theorem step : f (f a) = a := by rw [h, h]\n\
+         end S\n\
+         #check step\n",
+    )
+    .unwrap();
+}

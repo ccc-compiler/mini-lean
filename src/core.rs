@@ -141,6 +141,10 @@ pub struct ConstDef {
     pub ty: RTerm,
     pub kind: ConstKind,
     pub arity: usize,
+    /// Section variables that are automatically applied when this constant is
+    /// used inside the same section. This is a lightweight stand-in for Lean's
+    /// auto-bound section variables.
+    pub auto_vars: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -153,6 +157,9 @@ pub struct Global {
     pub bfalse: usize,
     pub eq: usize,
     pub eq_refl: usize,
+    pub eq_symm: usize,
+    pub eq_trans: usize,
+    pub eq_rec: usize,
     pub nat_add: usize,
     pub nat_mul: usize,
     pub nat_sub: usize,
@@ -179,6 +186,9 @@ impl Global {
             bfalse: 0,
             eq: 0,
             eq_refl: 0,
+            eq_symm: 0,
+            eq_trans: 0,
+            eq_rec: 0,
             nat_add: 0,
             nat_mul: 0,
             nat_sub: 0,
@@ -213,6 +223,71 @@ impl Global {
         let eq_refl = g.add("Eq.refl", refl_ty, ConstKind::Axiom, 0);
         g.eq_refl = eq_refl;
 
+        // Eq.symm : (α : Type) → (a b : α) → Eq α a b → Eq α b a
+        let eq_symm_ty = t_pi(
+            t_sort(1),
+            t_pi(
+                t_var(0),
+                t_pi(
+                    t_var(1),
+                    t_pi(
+                        t_app(t_app(t_app(t_const(eq), t_var(2)), t_var(1)), t_var(0)),
+                        t_app(t_app(t_app(t_const(eq), t_var(3)), t_var(1)), t_var(2)),
+                    ),
+                ),
+            ),
+        );
+        let eq_symm = g.add("Eq.symm", eq_symm_ty, ConstKind::Axiom, 0);
+        g.eq_symm = eq_symm;
+
+        // Eq.trans : (α : Type) → (a b c : α) →
+        //            Eq α a b → Eq α b c → Eq α a c
+        let eq_trans_ty = t_pi(
+            t_sort(1),
+            t_pi(
+                t_var(0),
+                t_pi(
+                    t_var(1),
+                    t_pi(
+                        t_var(2),
+                        t_pi(
+                            t_app(t_app(t_app(t_const(eq), t_var(3)), t_var(2)), t_var(1)),
+                            t_pi(
+                                t_app(t_app(t_app(t_const(eq), t_var(4)), t_var(2)), t_var(1)),
+                                t_app(t_app(t_app(t_const(eq), t_var(5)), t_var(4)), t_var(2)),
+                            ),
+                        ),
+                    ),
+                ),
+            ),
+        );
+        let eq_trans = g.add("Eq.trans", eq_trans_ty, ConstKind::Axiom, 0);
+        g.eq_trans = eq_trans;
+
+        // Eq.rec : (α : Type) → (m : α → Prop) → (a b : α) →
+        //          m a → Eq α a b → m b
+        let eq_rec_ty = t_pi(
+            t_sort(1),
+            t_pi(
+                t_pi(t_var(0), t_sort(0)),
+                t_pi(
+                    t_var(1),
+                    t_pi(
+                        t_var(2),
+                        t_pi(
+                            t_app(t_var(2), t_var(1)),
+                            t_pi(
+                                t_app(t_app(t_app(t_const(eq), t_var(4)), t_var(2)), t_var(1)),
+                                t_app(t_var(4), t_var(2)),
+                            ),
+                        ),
+                    ),
+                ),
+            ),
+        );
+        let eq_rec = g.add("Eq.rec", eq_rec_ty, ConstKind::Axiom, 0);
+        g.eq_rec = eq_rec;
+
         let nn = t_const(nat);
         let mk_bin = |g: &mut Global, name: &str, b: Builtin| -> usize {
             let ty = t_pi(nn.clone(), t_pi(nn.clone(), nn.clone()));
@@ -240,6 +315,17 @@ impl Global {
     }
 
     fn add(&mut self, name: &str, ty: RTerm, kind: ConstKind, arity: usize) -> usize {
+        self.add_full(name, ty, kind, arity, Vec::new())
+    }
+
+    fn add_full(
+        &mut self,
+        name: &str,
+        ty: RTerm,
+        kind: ConstKind,
+        arity: usize,
+        auto_vars: Vec<String>,
+    ) -> usize {
         let id = self.consts.len();
         self.names.insert(name.to_string(), id);
         self.consts.push(ConstDef {
@@ -247,22 +333,29 @@ impl Global {
             ty,
             kind,
             arity,
+            auto_vars,
         });
         id
     }
 
-    pub fn add_def(&mut self, name: &str, ty: RTerm, body: RTerm) -> Result<usize> {
+    pub fn add_def(
+        &mut self,
+        name: &str,
+        ty: RTerm,
+        body: RTerm,
+        auto_vars: Vec<String>,
+    ) -> Result<usize> {
         if self.names.contains_key(name) {
             return Err(Error::msg(format!("`{}` has already been declared", name)));
         }
-        Ok(self.add(name, ty, ConstKind::Def(body), 0))
+        Ok(self.add_full(name, ty, ConstKind::Def(body), 0, auto_vars))
     }
 
-    pub fn add_axiom(&mut self, name: &str, ty: RTerm) -> Result<usize> {
+    pub fn add_axiom(&mut self, name: &str, ty: RTerm, auto_vars: Vec<String>) -> Result<usize> {
         if self.names.contains_key(name) {
             return Err(Error::msg(format!("`{}` has already been declared", name)));
         }
-        Ok(self.add(name, ty, ConstKind::Axiom, 0))
+        Ok(self.add_full(name, ty, ConstKind::Axiom, 0, auto_vars))
     }
 
     pub fn const_type(&self, id: usize) -> Val {
@@ -479,5 +572,81 @@ pub fn sort_level(v: &Val) -> Option<Level> {
     match &**v {
         Value::Sort(l) => Some(*l),
         _ => None,
+    }
+}
+
+/// Quote `v` while replacing every sub-value that is definitionally equal to
+/// `target` with a fresh variable at `target_level`.  The returned term lives
+/// under one extra binder (the abstraction variable), so callers should wrap
+/// it in a `Lam`.  `found` is set when at least one occurrence was replaced.
+pub fn quote_abstract(
+    g: &Global,
+    depth: usize,
+    v: &Val,
+    target: &Val,
+    target_level: usize,
+    found: &mut bool,
+) -> RTerm {
+    let mut cc = ConvCtx {
+        next: 1_000_000_000,
+    };
+    if conv(g, &mut cc, target, v) {
+        *found = true;
+        return t_var((depth - 1 - target_level) as u32);
+    }
+    match &**v {
+        Value::Sort(l) => t_sort(*l),
+        Value::Nat(n) => t_lit(*n),
+        Value::Pi(dom, cl) => {
+            let fresh = Rc::new(Value::Neutral(Neutral::Var(depth)));
+            let body = apply_closure(g, cl, fresh);
+            t_pi(
+                quote_abstract(g, depth, dom, target, target_level, found),
+                quote_abstract(g, depth + 1, &body, target, target_level, found),
+            )
+        }
+        Value::Lam(cl) => {
+            let fresh = Rc::new(Value::Neutral(Neutral::Var(depth)));
+            let body = apply_closure(g, cl, fresh);
+            t_lam(quote_abstract(
+                g,
+                depth + 1,
+                &body,
+                target,
+                target_level,
+                found,
+            ))
+        }
+        Value::Neutral(n) => quote_abstract_neutral(g, depth, n, target, target_level, found),
+    }
+}
+
+fn quote_abstract_neutral(
+    g: &Global,
+    depth: usize,
+    n: &Neutral,
+    target: &Val,
+    target_level: usize,
+    found: &mut bool,
+) -> RTerm {
+    match n {
+        Neutral::Var(level) => {
+            debug_assert!(*level < depth, "quoting a free variable");
+            t_var((depth - 1 - *level) as u32)
+        }
+        Neutral::App(f, x) => {
+            let fv = Rc::new(Value::Neutral((**f).clone()));
+            t_app(
+                quote_abstract(g, depth, &fv, target, target_level, found),
+                quote_abstract(g, depth, x, target, target_level, found),
+            )
+        }
+        Neutral::Const(c, args) => {
+            let mut t = t_const(*c);
+            for a in args {
+                t = t_app(t, quote_abstract(g, depth, a, target, target_level, found));
+            }
+            t
+        }
     }
 }

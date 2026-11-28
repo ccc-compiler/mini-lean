@@ -22,6 +22,7 @@ pub enum Tok {
     Star,
     Slash,
     Caret,
+    LeftArrow,
     Hash,
     Underscore,
     Def,
@@ -32,6 +33,9 @@ pub enum Tok {
     Let,
     Forall,
     By,
+    Section,
+    End,
+    Variable,
     Prop,
     Type,
     Eof,
@@ -54,6 +58,9 @@ fn keyword(s: &str) -> Tok {
         "let" => Tok::Let,
         "forall" => Tok::Forall,
         "by" => Tok::By,
+        "section" => Tok::Section,
+        "end" => Tok::End,
+        "variable" => Tok::Variable,
         "Prop" => Tok::Prop,
         "Type" => Tok::Type,
         "_" => Tok::Underscore,
@@ -218,6 +225,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>> {
             '*' => single!(Tok::Star),
             '/' => single!(Tok::Slash),
             '^' => single!(Tok::Caret),
+            '←' => single!(Tok::LeftArrow),
             '→' => single!(Tok::Arrow),
             '⇒' => single!(Tok::FatArrow),
             '∀' => single!(Tok::Forall),
@@ -246,6 +254,19 @@ pub fn lex(src: &str) -> Result<Vec<Token>> {
                     col += 2;
                 } else {
                     single!(Tok::Eq);
+                }
+            }
+            '<' => {
+                if i + 1 < chars.len() && chars[i + 1] == '-' {
+                    out.push(Token {
+                        tok: Tok::LeftArrow,
+                        line: start_line,
+                        col: start_col,
+                    });
+                    i += 2;
+                    col += 2;
+                } else {
+                    return Err(Error::at(start_line, start_col, "unexpected character `<`"));
                 }
             }
             '-' => {

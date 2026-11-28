@@ -33,10 +33,18 @@ impl BinOp {
 }
 
 #[derive(Clone, Debug)]
+pub struct RwRule {
+    pub expr: Expr,
+    pub reverse: bool,
+}
+
+#[derive(Clone, Debug)]
 pub enum Tactic {
     Rfl,
     Exact(Box<Expr>),
     Assumption,
+    Rw(Vec<RwRule>),
+    Symm,
 }
 
 #[derive(Clone, Debug)]
@@ -56,7 +64,7 @@ pub enum Expr {
         value: Box<Expr>,
         body: Box<Expr>,
     },
-    By(Tactic),
+    By(Vec<Tactic>),
     Hole,
 }
 
@@ -86,4 +94,7 @@ pub enum Command {
     },
     Check(Expr),
     Eval(Expr),
+    Section(Option<String>),
+    End(Option<String>),
+    Variable(Vec<Binder>),
 }

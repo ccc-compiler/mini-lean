@@ -10,8 +10,13 @@ syntax:
 - `def`, `theorem`, `example`, `axiom`
 - lambdas, application, local `let`
 - `Nat` literals and arithmetic (`+ - * / ^`, `Nat.succ`, `Nat.beq`)
-- equality `a = b` with `rfl`, plus a tiny tactic set (`rfl`, `exact`,
-  `assumption`) behind `by`
+- equality `a = b` with `rfl`, symmetry (`Eq.symm`), transitivity
+  (`Eq.trans`), and rewriting (`rw`, including reverse `rw [← h]`)
+- a tiny tactic set behind `by`: `rfl`, `exact`, `assumption`, `rw [h1, h2]`,
+  `symm`
+- `section` / `variable` blocks: declarations inside a section automatically
+  take the section variables as parameters, and section lemmas apply those
+  variables automatically
 - `#check` and `#eval`
 
 The type checker uses **normalization by evaluation (NbE)**: terms are
@@ -53,6 +58,25 @@ def modus_ponens (p q : Prop) (hp : p) (h : p → q) : q := h hp
 example (p q : Prop) (hp : p) (h : p → q) : q := by exact h hp
 example (p : Prop) (h : p) : p := by assumption
 
+-- rewriting and sections
+section Group
+variable (G : Type)
+variable (mul : G → G → G)
+variable (one : G)
+variable (inv : G → G)
+variable (mul_assoc : (a b c : G) → mul (mul a b) c = mul a (mul b c))
+variable (one_mul : (a : G) → mul one a = a)
+variable (mul_one : (a : G) → mul a one = a)
+variable (mul_right_inv : (a : G) → mul a (inv a) = one)
+
+theorem inv_inv (a : G) : inv (inv a) = a := by
+  rw [← one_mul (inv (inv a))];
+  rw [← mul_right_inv a];
+  rw [mul_assoc a (inv a) (inv (inv a))];
+  rw [mul_right_inv (inv a)];
+  rw [mul_one a]
+end Group
+
 -- evaluation and checking
 #eval double 21
 #check id
@@ -73,6 +97,9 @@ Notable restrictions (intentionally, to keep the engine micro-sized):
 - `examples/nat.lean` — arithmetic and `rfl` on literals/definitions
 - `examples/logic.lean` — propositional logic via Pi types
 - `examples/proofs.lean` — proof terms, tactics, `let`, evaluation
+- `examples/group.lean` — group theory in a `section`, proved by rewriting
+- `examples/ring.lean` — ring theory: cancellation, `neg_neg`, `mul_zero`,
+  `mul_neg`, and friends
 
 ## Tests
 
@@ -82,7 +109,8 @@ cargo test
 
 `tests/examples.rs` runs every file in `examples/` through the engine and
 asserts they typecheck. Additional tests cover evaluation, definitional
-equality, tactic behavior, and rejection of invalid proofs.
+equality, tactic behavior (including `rw`/`symm`), section variables, and
+rejection of invalid proofs.
 
 ## Layout
 

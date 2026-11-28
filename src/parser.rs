@@ -129,6 +129,37 @@ impl Parser {
                 let ty = self.parse_expr()?;
                 Ok(Command::Axiom { name, binders, ty })
             }
+            Tok::Section => {
+                self.bump();
+                let name = match self.peek().clone() {
+                    Tok::Ident(s) => {
+                        self.bump();
+                        Some(s)
+                    }
+                    _ => None,
+                };
+                Ok(Command::Section(name))
+            }
+            Tok::End => {
+                self.bump();
+                let name = match self.peek().clone() {
+                    Tok::Ident(s) => {
+                        self.bump();
+                        Some(s)
+                    }
+                    _ => None,
+                };
+                Ok(Command::End(name))
+            }
+            Tok::Variable => {
+                self.bump();
+                let binders = self.parse_binders()?;
+                if binders.is_empty() {
+                    let (l, c) = self.here();
+                    return Err(Error::at(l, c, "`variable` needs at least one binder"));
+                }
+                Ok(Command::Variable(binders))
+            }
             Tok::Hash => {
                 self.bump();
                 let name = self.ident()?;
@@ -484,19 +515,58 @@ impl Parser {
 
     fn parse_by(&mut self) -> Result<Expr> {
         self.bump(); // by
+        let mut tactics = Vec::new();
+        loop {
+            tactics.push(self.parse_tactic()?);
+            if self.eat(&Tok::Semicolon) {
+                continue;
+            }
+            break;
+        }
+        Ok(Expr::By(tactics))
+    }
+
+    fn parse_tactic(&mut self) -> Result<Tactic> {
         match self.peek().clone() {
             Tok::Ident(s) if s == "rfl" => {
                 self.bump();
-                Ok(Expr::By(Tactic::Rfl))
+                Ok(Tactic::Rfl)
             }
             Tok::Ident(s) if s == "assumption" => {
                 self.bump();
-                Ok(Expr::By(Tactic::Assumption))
+                Ok(Tactic::Assumption)
+            }
+            Tok::Ident(s) if s == "symm" => {
+                self.bump();
+                Ok(Tactic::Symm)
             }
             Tok::Ident(s) if s == "exact" => {
                 self.bump();
                 let e = self.parse_expr()?;
-                Ok(Expr::By(Tactic::Exact(Box::new(e))))
+                Ok(Tactic::Exact(Box::new(e)))
+            }
+            Tok::Ident(s) if s == "rw" => {
+                self.bump();
+                self.expect(Tok::LBracket, "expected `[` after `rw`")?;
+                let mut rules = Vec::new();
+                loop {
+                    if self.eat(&Tok::RBracket) {
+                        break;
+                    }
+                    let reverse = self.eat(&Tok::LeftArrow);
+                    let expr = self.parse_expr()?;
+                    rules.push(RwRule { expr, reverse });
+                    if self.eat(&Tok::Comma) {
+                        continue;
+                    }
+                    self.expect(Tok::RBracket, "expected `]` after rewrite rules")?;
+                    break;
+                }
+                if rules.is_empty() {
+                    let (l, c) = self.here();
+                    return Err(Error::at(l, c, "`rw` needs at least one rule"));
+                }
+                Ok(Tactic::Rw(rules))
             }
             other => {
                 let (l, c) = self.here();
