@@ -43,6 +43,9 @@ pub enum Tactic {
     Rfl,
     Exact(Box<Expr>),
     Assumption,
+    /// `apply e`: fill the explicit arguments of `e` with holes and check
+    /// the result against the goal.
+    Apply(Box<Expr>),
     Rw(Vec<RwRule>),
     Symm,
 }

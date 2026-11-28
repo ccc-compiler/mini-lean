@@ -732,6 +732,41 @@ impl<'g> Elab<'g> {
                     pp_value(self.g, expected)
                 )))
             }
+            Tactic::Apply(e) => {
+                if !rest.is_empty() {
+                    return Err(Error::msg(
+                        "`apply` closes the goal; remove trailing tactics",
+                    ));
+                }
+                // Count the explicit binders of `e`'s type and fill each one
+                // with a hole; implicit binders are skipped (they are filled
+                // by insertion when the application is elaborated).  The
+                // conclusion is then unified with the goal.
+                let (_, ty) = self.infer(e)?;
+                let mut n = 0usize;
+                let mut depth = 0usize;
+                let mut cur = ty;
+                loop {
+                    let next = match &*cur {
+                        Value::Pi(_, clo, imp) => Some((clo.clone(), *imp)),
+                        _ => None,
+                    };
+                    let Some((clo, imp)) = next else {
+                        break;
+                    };
+                    let fresh = Rc::new(Value::Neutral(Neutral::Var(self.ctx.len() + depth)));
+                    depth += 1;
+                    cur = apply_closure(self.g, &clo, fresh);
+                    if !imp {
+                        n += 1;
+                    }
+                }
+                let mut term = (**e).clone();
+                for _ in 0..n {
+                    term = Expr::App(Box::new(term), Box::new(Expr::Hole));
+                }
+                self.check(&term, expected)
+            }
             Tactic::Symm => self.tac_symm(rest, expected),
             Tactic::Rw(rules) => self.tac_rw(rules, rest, expected),
         }

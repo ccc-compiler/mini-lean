@@ -425,3 +425,33 @@ fn implicit_arguments_use_the_expected_type() {
     .unwrap();
     assert_eq!(out, vec!["3"]);
 }
+
+#[test]
+fn apply_tactic_fills_explicit_arguments() {
+    mini_lean::run_source(
+        "axiom add_zero_ax (n : Nat) : n + 0 = n\n\
+         example (m : Nat) : m + 0 = m := by apply add_zero_ax\n\
+         axiom refl_ax {α : Type} (x : α) : Eq α x x\n\
+         example (b : Bool) : Eq Bool b b := by apply refl_ax\n\
+         example (n : Nat) : Eq Nat n n := by apply refl_ax n\n",
+    )
+    .unwrap();
+}
+
+#[test]
+fn apply_with_unconstrained_argument_is_rejected() {
+    assert!(mini_lean::run_source(
+        "axiom tr2 (a b c : Nat) : a = b → b = c → a = c\n\
+         example (x z : Nat) (h : x = z) : x = z := by apply tr2\n",
+    )
+    .is_err());
+}
+
+#[test]
+fn apply_with_non_matching_conclusion_is_rejected() {
+    assert!(mini_lean::run_source(
+        "axiom add_zero_ax (n : Nat) : n + 0 = n\n\
+         example (m : Nat) : m + 1 = m := by apply add_zero_ax\n",
+    )
+    .is_err());
+}

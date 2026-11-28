@@ -639,6 +639,11 @@ impl Parser {
                 self.bump();
                 Ok(Tactic::Assumption)
             }
+            Tok::Ident(s) if s == "apply" => {
+                self.bump();
+                let e = self.parse_expr()?;
+                Ok(Tactic::Apply(Box::new(e)))
+            }
             Tok::Ident(s) if s == "symm" => {
                 self.bump();
                 Ok(Tactic::Symm)
