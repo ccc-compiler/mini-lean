@@ -97,4 +97,9 @@ pub enum Command {
     Section(Option<String>),
     End(Option<String>),
     Variable(Vec<Binder>),
+    Structure {
+        name: String,
+        params: Vec<Binder>,
+        fields: Vec<(String, Expr)>,
+    },
 }

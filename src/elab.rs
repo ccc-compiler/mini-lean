@@ -133,6 +133,9 @@ impl<'g> Elab<'g> {
                 if let Some(&id) = self.g.names.get(name) {
                     return self.instantiate_constant(id);
                 }
+                if let Some(res) = self.resolve_projection(name)? {
+                    return Ok(res);
+                }
                 Err(Error::msg(format!("unknown identifier `{}`", name)))
             }
             Expr::Sort(s) => {
@@ -189,6 +192,78 @@ impl<'g> Elab<'g> {
             }
             Expr::Hole => Err(Error::msg("cannot infer the type of `_`")),
         }
+    }
+
+    /// Resolve dot notation `x.field` for structure projections.
+    fn resolve_projection(&mut self, name: &str) -> Result<Option<(RTerm, Val)>> {
+        let Some(pos) = name.rfind('.') else {
+            return Ok(None);
+        };
+        let (head, field) = (&name[..pos], &name[pos + 1..]);
+        let Some((idx, hty, _)) = self.lookup(head) else {
+            return Ok(None);
+        };
+        let Some((cid, args)) = flatten_const(&match &*hty {
+            Value::Neutral(n) => n.clone(),
+            _ => return Ok(None),
+        }) else {
+            return Ok(None);
+        };
+        let proj_name = format!("{}.{}", self.g.consts[cid].name, field);
+        let Some(&pid) = self.g.names.get(&proj_name) else {
+            return Ok(None);
+        };
+        let (pterm, pty) = self.instantiate_constant(pid)?;
+
+        // The explicit parameters of the projection are the trailing arguments
+        // of the record type; find how many there are by looking for the
+        // record argument itself.
+        let mut found = None;
+        for k in 0..=args.len() {
+            let mut cur = pty.clone();
+            let mut ok = true;
+            for i in 0..k {
+                let Value::Pi(_, clo) = &*cur else {
+                    ok = false;
+                    break;
+                };
+                let v = args[args.len() - k + i].clone();
+                cur = apply_closure(self.g, clo, v);
+            }
+            if !ok {
+                continue;
+            }
+            if let Value::Pi(dom, _) = &*cur {
+                if self.conv(dom, &hty) {
+                    found = Some(k);
+                    break;
+                }
+            }
+        }
+        let Some(explicit) = found else {
+            return Ok(None);
+        };
+
+        let mut term = pterm;
+        let mut ty = pty;
+        for i in 0..explicit {
+            let v = &args[args.len() - explicit + i];
+            let t = quote(self.g, self.ctx.len(), v);
+            term = t_app(term, t.clone());
+            ty = self.apply_pi(&ty, &t)?;
+        }
+        let head_term = t_var(idx);
+        term = t_app(term, head_term.clone());
+        ty = self.apply_pi(&ty, &head_term)?;
+        Ok(Some((term, ty)))
+    }
+
+    fn apply_pi(&mut self, ty: &Val, arg: &RTerm) -> Result<Val> {
+        let Value::Pi(_, clo) = &**ty else {
+            return Err(Error::msg("expected a function type"));
+        };
+        let av = self.eval(arg);
+        Ok(apply_closure(self.g, clo, av))
     }
 
     fn infer_eq(&mut self, a: &Expr, b: &Expr) -> Result<(RTerm, Val)> {
@@ -674,4 +749,188 @@ pub fn elab_axiom_type(g: &Global, binders: &[Binder], ty: &Expr) -> Result<RTer
 pub fn check_expr(g: &Global, e: &Expr) -> Result<(RTerm, Val)> {
     let mut el = Elab::new(g);
     el.infer(e)
+}
+
+/// Flatten a neutral application into its head constant and arguments.
+fn flatten_const(n: &Neutral) -> Option<(usize, Vec<Val>)> {
+    match n {
+        Neutral::Const(c, args) => Some((*c, args.clone())),
+        Neutral::App(f, x) => {
+            let (c, mut args) = flatten_const(f)?;
+            args.push(x.clone());
+            Some((c, args))
+        }
+        Neutral::Var(_) => None,
+    }
+}
+
+fn apply_terms(f: RTerm, args: &[RTerm]) -> RTerm {
+    args.iter().fold(f, |acc, a| t_app(acc, a.clone()))
+}
+
+fn params_in_ctx(param_count: usize, under: usize) -> Vec<RTerm> {
+    (0..param_count)
+        .map(|i| t_var((under + (param_count - 1 - i)) as u32))
+        .collect()
+}
+
+/// Elaborate a `structure` declaration into an axiomatic record type.
+///
+/// The generated API is:
+///   - `Name : (params) -> Type`
+///   - `Name.mk : (params) -> fields -> Name params`
+///   - `Name.field : (params) -> Name params -> field_type`
+///   - `Name.field_mk` and `Name.eta` computation/eta axioms
+///
+/// This is a lightweight stand-in for inductive records: the type former and
+/// projections are axioms, while the constructor/projection equations are
+/// generated consistently. Fields may depend on earlier fields.
+pub fn elab_structure(
+    g: &mut Global,
+    section_vars: &[Binder],
+    auto_vars: &[String],
+    name: &str,
+    params: &[Binder],
+    fields: &[(String, Expr)],
+) -> Result<()> {
+    use std::collections::HashSet;
+
+    let mut generated = vec![
+        name.to_string(),
+        format!("{}.mk", name),
+        format!("{}.eta", name),
+    ];
+    for (f, _) in fields {
+        generated.push(format!("{}.{}", name, f));
+        generated.push(format!("{}.{}_mk", name, f));
+    }
+    let mut seen = HashSet::new();
+    for n in &generated {
+        if !seen.insert(n.clone()) {
+            return Err(Error::msg(format!("duplicate generated name `{}`", n)));
+        }
+        if g.names.contains_key(n) {
+            return Err(Error::msg(format!("`{}` has already been declared", n)));
+        }
+    }
+
+    let all_params: Vec<Binder> = section_vars
+        .iter()
+        .cloned()
+        .chain(params.iter().cloned())
+        .collect();
+    let param_count = all_params.len();
+
+    // Field types may mention the parameters and the section variables, but not
+    // the earlier fields: projections are opaque, so a dependent field could
+    // not be given a well-typed computation axiom.
+    let (param_doms, field_doms) = {
+        let mut el = Elab::new(g);
+        let param_doms = elab_params(&mut el, &all_params)?;
+        let mut field_doms = Vec::new();
+        for (fname, fty) in fields {
+            let (tt, tty) = el.infer(fty).map_err(|e| {
+                Error::msg(format!(
+                    "structure field `{}` is not well-typed (fields may not depend on \
+                     earlier fields): {}",
+                    fname, e.msg
+                ))
+            })?;
+            sort_level(&tty).ok_or_else(|| {
+                Error::msg(format!("type of structure field `{}` is not a type", fname))
+            })?;
+            field_doms.push(tt);
+        }
+        (param_doms, field_doms)
+    };
+
+    let field_count = fields.len();
+    let name_ty = wrap_pi(param_doms.clone(), t_sort(1));
+    let name_id = g.add_axiom(name, name_ty, auto_vars.to_vec())?;
+
+    // The domain of the i-th field lives under the i previous field binders.
+    let shifted_field_doms: Vec<RTerm> = field_doms
+        .iter()
+        .enumerate()
+        .map(|(i, d)| shift(d, i as u32))
+        .collect();
+
+    let ctor_body = apply_terms(t_const(name_id), &params_in_ctx(param_count, field_count));
+    let ctor_ty = wrap_pi(
+        param_doms.clone(),
+        wrap_pi(shifted_field_doms.clone(), ctor_body),
+    );
+    let mk_id = g.add_axiom(&format!("{}.mk", name), ctor_ty, auto_vars.to_vec())?;
+
+    // The value of a field type, evaluated in a context holding the
+    // parameters (and, for projections, the record).
+    let params_env = || -> Env {
+        let mut env = Env::new();
+        for p in 0..param_count {
+            env = env.extend(Rc::new(Value::Neutral(Neutral::Var(p))));
+        }
+        env
+    };
+
+    let mut proj_ids = Vec::new();
+    for i in 0..field_count {
+        // The field type does not depend on the record, so it is evaluated in
+        // the parameter context and then quoted one level deeper (the extra
+        // level is the record itself).
+        let v = eval(g, &params_env(), &field_doms[i]);
+        let result_ty = quote(g, param_count + 1, &v);
+        let name_params = apply_terms(t_const(name_id), &params_in_ctx(param_count, 0));
+        let proj_ty = wrap_pi(param_doms.clone(), t_pi(name_params, result_ty));
+        let id = g.add_axiom(
+            &format!("{}.{}", name, fields[i].0),
+            proj_ty,
+            auto_vars.to_vec(),
+        )?;
+        proj_ids.push(id);
+    }
+
+    for i in 0..field_count {
+        let params_shifted = params_in_ctx(param_count, field_count);
+        let mut mk_args = params_shifted.clone();
+        for j in 0..field_count {
+            mk_args.push(t_var((field_count - 1 - j) as u32));
+        }
+        let mk_term = apply_terms(t_const(mk_id), &mk_args);
+        let mut proj_args = params_shifted.clone();
+        proj_args.push(mk_term);
+        let proj_term = apply_terms(t_const(proj_ids[i]), &proj_args);
+        let field_var = t_var((field_count - 1 - i) as u32);
+        let field_ty = {
+            let v = eval(g, &params_env(), &field_doms[i]);
+            quote(g, param_count + field_count, &v)
+        };
+        let eq_ty = t_app(t_app(t_app(t_const(g.eq), field_ty), proj_term), field_var);
+        let ax_ty = wrap_pi(
+            param_doms.clone(),
+            wrap_pi(shifted_field_doms.clone(), eq_ty),
+        );
+        g.add_axiom(
+            &format!("{}.{}_mk", name, fields[i].0),
+            ax_ty,
+            auto_vars.to_vec(),
+        )?;
+    }
+
+    let r_ty = apply_terms(t_const(name_id), &params_in_ctx(param_count, 0));
+    let params_shifted = params_in_ctx(param_count, 1);
+    let name_params = apply_terms(t_const(name_id), &params_shifted);
+    let r_val = t_var(0);
+    let mut mk_args = params_shifted.clone();
+    for &pid in proj_ids.iter() {
+        let mut proj_args = params_shifted.clone();
+        proj_args.push(r_val.clone());
+        let proj_term = apply_terms(t_const(pid), &proj_args);
+        mk_args.push(proj_term);
+    }
+    let mk_term = apply_terms(t_const(mk_id), &mk_args);
+    let eq_ty = t_app(t_app(t_app(t_const(g.eq), name_params), mk_term), r_val);
+    let ax_ty = wrap_pi(param_doms.clone(), t_pi(r_ty, eq_ty));
+    g.add_axiom(&format!("{}.eta", name), ax_ty, auto_vars.to_vec())?;
+
+    Ok(())
 }

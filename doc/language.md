@@ -1,0 +1,255 @@
+# 語言參考
+
+本文件描述 `mini-lean` 目前支援的語法。所有程式碼片段都是可直接執行的完整
+程式（`cargo run -- <file>`）。
+
+## 1. 命令
+
+| 命令 | 說明 |
+| --- | --- |
+| `def name binders [: type] := term` | 定義（可遞迴受限，見限制） |
+| `theorem name binders : type := term` | 定理，會檢查證明 |
+| `example binders : type := term` | 匿名定理，只檢查不加入環境 |
+| `axiom name binders : type` | 公理（只宣告型別） |
+| `section [name]` … `end [name]` | 區段；區段內的變數會自動成為參數 |
+| `variable binders` | 在目前區段加入變數 |
+| `structure name binders where { field : type, … }` | 記錄型別 |
+| `#check term` | 印出推導出的型別 |
+| `#eval term` | 印出正規化後的值 |
+
+綁定寫法：
+
+```lean
+def id (α : Type) (x : α) : α := x
+def compose (α β γ : Type) (f : β → γ) (g : α → β) (x : α) : γ := f (g x)
+```
+
+`{ … }` 與 `[ … ]` 括號的綁定目前只被解析、行為與 `( … )` 相同（隱含參數與
+推論尚未實作）。
+
+## 2. 項
+
+```lean
+-- 文字
+def f (α : Type) (x : α) : α := x
+-- 數字（Nat）
+def five : Nat := 5
+-- 宇宙
+def u : Type := Nat
+def p : Prop := True
+def u1 : Type 2 := Type 1
+-- 函數型別
+def f1 (α : Type) : α → α := fun x => x
+def f2 (α : Type) (x : α) : α := x
+-- 相依函數型別
+axiom default_of (α : Type) (β : α → Type) (a : α) : β a
+def f3 (α : Type) (β : α → Type) (a : α) : β a := default_of α β a
+```
+
+可用的項建構子：
+
+| 形式 | 說明 |
+| --- | --- |
+| `x` | 變數／常數 |
+| `n` | Nat 字面值 |
+| `Prop`、`Type`、`Type n` | 宇宙 |
+| `f a b` | 套用 |
+| `fun x => e`、`fun (x : A) => e`、`fun x : A => e` | lambda |
+| `A → B`、`∀ x : A, B`、`∀ x : A, B` | Pi 型別（`→` 與 `⇒`、`∀` 皆可） |
+| `a = b` | 同型等式 |
+| `a + b`、`a - b`、`a * b`、`a / b`、`a ^ b` | Nat 運算（見限制） |
+| `let x := e; body`、`let x : T := e; body` | 區域綁定 |
+| `by t1; t2; …` | tactic 區塊 |
+| `_` | 洞（僅用於宣告的隱含綁定） |
+
+Pi 型別可寫成前綴式或箭頭式：
+
+```lean
+def pi1 : (x : Nat) → Nat := fun x => x
+def pi2 : ∀ x : Nat, Nat := fun x => x
+def pi3 : ∀ x : Nat, Nat → Nat := fun x y => x
+```
+
+`Prop` 是非偏隱含的（impredicative）：目標是 `Prop` 的 Pi 仍然是 `Prop`。
+
+```lean
+def and_like (p q : Prop) : Prop := (r : Prop) → (p → q → r) → r
+def also_like (p : Prop) : Prop := (r : Prop) → (p → r) → r
+```
+
+## 3. 等式與 tactic
+
+等式是內建的 `Eq`：
+
+```lean
+axiom h : 1 = 1
+example : 1 = 1 := rfl
+example : 1 = 1 := h
+```
+
+prelude 另有 `Eq.symm`、`Eq.trans`、`Eq.rec`。
+
+可用 tactic（以 `;` 串接）：
+
+| tactic | 說明 |
+| --- | --- |
+| `rfl` | 以定義相等關閉目標（目標須為等式） |
+| `exact e` | 以 `e` 關閉目標 |
+| `assumption` | 以上下文中的假設關閉目標 |
+| `rw [h]` | 以 `h` 重寫目標；`rw [h1, h2]` 依序重寫 |
+| `rw [← h]` | 反向重寫（以 `h` 的右端換成左端） |
+| `symm` | 把目標等式左右互換，再交給後續 tactic |
+
+`rw` 會把目標中**所有**與被重寫項定義相等（conversion）的子項換掉，並用
+`Eq.rec`（反向時用 `Eq.symm`）搬運證明。若 `rw` 之後沒有其他 tactic，且剩下
+的目標可由 `rfl` 關閉，就會自動關閉。
+
+```lean
+axiom f : Nat → Nat
+axiom h : f 0 = 1
+example : f 0 = 1 := by rw [h]
+example : 1 = f 0 := by rw [← h]
+example (a b c : Nat) (h1 : a = b) (h2 : b = c) : a = c := by rw [h1, h2]
+example (a b : Nat) (h : a = b) : b = a := by symm; exact h
+```
+
+`rw` 找不到被重寫項時會報錯：
+
+```lean
+axiom f : Nat → Nat
+axiom h : f 0 = 1
+-- expect-error: 目標裡沒有 f 0
+example : f 1 = 1 := by rw [h]
+```
+
+（上面這段預期會報錯：`rw failed: did not find `f 0` in the goal`。）
+
+## 4. `section` / `variable`
+
+區段內宣告的**每一個**常數（`def` / `theorem` / `axiom` / `structure`）都會把
+區段變數當成額外的前置參數；而在區段內使用這些常數時，會依**名稱**自動套用
+目前上下文中的同名變數（型別需一致）。
+
+```lean
+section Group
+variable (G : Type)
+variable (mul : G → G → G)
+variable (one : G)
+variable (inv : G → G)
+variable (one_mul : (a : G) → mul one a = a)
+
+theorem use_one_mul (a : G) : mul one a = a := one_mul a
+end Group
+```
+
+`use_one_mul` 的實際型別是 `(G) (mul) (one) (inv) (one_mul) → (a : G) → …`，
+因此離開區段後仍可安全使用。
+
+## 5. `structure`
+
+`structure` 產生一個「類別」的型別與其 API：
+
+```lean
+structure Pair (α β : Type) where {
+  fst : α,
+  snd : β
+}
+```
+
+會產生：
+
+| 名稱 | 型別 |
+| --- | --- |
+| `Pair` | `(α β : Type) → Type` |
+| `Pair.mk` | `(α β : Type) → α → β → Pair α β` |
+| `Pair.fst` | `(α β : Type) → Pair α β → α` |
+| `Pair.snd` | `(α β : Type) → Pair α β → β` |
+| `Pair.fst_mk` | `… → Eq α (Pair.fst α β (Pair.mk α β a b)) a` |
+| `Pair.snd_mk` | `… → Eq β (Pair.snd α β (Pair.mk α β a b)) b` |
+| `Pair.eta` | `… → Eq (Pair α β) (Pair.mk α β (Pair.fst α β p) (Pair.snd α β p)) p` |
+
+另外支援點記法 `p.fst`（等價於 `Pair.fst α β p`，參數由 `p` 的型別推得）：
+
+```lean
+structure Pair (α β : Type) where {
+  fst : α,
+  snd : β
+}
+example (α β : Type) (p : Pair α β) : Eq α (p.fst) (Pair.fst α β p) :=
+  Eq.refl α (Pair.fst α β p)
+```
+
+`structure` 放在 `section` 裡時，區段變數同樣會成為前置參數並自動套用：
+
+```lean
+section M
+variable (M : Type)
+variable (op : M → M → M)
+structure Monoid where {
+  op_assoc : (a b c : M) → op (op a b) c = op a (op b c)
+}
+end M
+```
+
+限制：欄位**不可**依賴先前欄位（投影是不透明公理，依賴欄位無法給出型別正確的
+計算公理）；欄位可以依賴參數與區段變數。
+
+## 6. Prelude
+
+每個檔案在解析前會先載入 `src/prelude.lean`，其中用 Church 編碼定義了：
+
+| 名稱 | 型別 |
+| --- | --- |
+| `False` | `Prop`（定義為 `(p : Prop) → p`） |
+| `True` | `Prop`（定義為 `(p : Prop) → p → p`） |
+| `Not p` | `p → False` |
+| `And p q` | `(r : Prop) → (p → q → r) → r` |
+| `Or p q` | `(r : Prop) → (p → r) → (q → r) → r` |
+| `Exists α p` | `(r : Prop) → ((x : α) → p x → r) → r` |
+| `Iff p q` | `And (p → q) (q → p)` |
+| `Ne α a b` | `Not (Eq α a b)` |
+| `classical` | 公理：`(p : Prop) → Not (Not p) → p` |
+
+並提供引理：`False.elim`、`Not.elim`、`And.intro/left/right/elim`、
+`Or.inl/inr/elim`、`Exists.intro/elim`、`Iff.intro/mp/mpr`、`byContradiction`。
+
+```lean
+example (p q : Prop) (hp : p) (hq : q) : And p q := And.intro p q hp hq
+example (p : Prop) (hp : p) : Or p p := Or.inl p p hp
+example : Exists Nat (fun n => n = 0) :=
+  Exists.intro Nat (fun n => n = 0) 0 (Eq.refl Nat 0)
+example (p : Prop) (h : Not (Not p)) : p := byContradiction p h
+```
+
+## 7. 內建型別與運算
+
+| 名稱 | 說明 |
+| --- | --- |
+| `Nat` | 自然數，支援字面值 |
+| `Bool`、`Bool.true`、`Bool.false` | 布林 |
+| `Nat.add` / `+` | Nat 加法 |
+| `Nat.mul` / `*` | Nat 乘法 |
+| `Nat.sub` / `-` | Nat 減法（截斷於 0） |
+| `Nat.div` / `/` | Nat 整除（除以 0 得 0） |
+| `Nat.pow` / `^` | Nat 冪 |
+| `Nat.succ`、`Nat.beq` | 後繼與相等判定 |
+
+`+ - * / ^` 一律是 **Nat** 運算；其他型別的運算要用自己宣告的函式
+（例如 `Real.add`）。
+
+```lean
+#eval 2 ^ 10
+#eval 7 - 9
+#eval Nat.beq 3 3
+```
+
+## 8. 限制
+
+- 沒有使用者定義的歸納型別與 recursor（`Nat`/`Bool`/`Eq` 為內建）。
+- 沒有隱含參數、typeclass、instance 搜尋；`structure` 的投影要手動給參數
+  （或用點記法）。
+- 沒有 quotient type、proof irrelevance、function extensionality；`classical`
+  是 prelude 中唯一宣告的邏輯公理。
+- 沒有遞迴定義（宣告時名字尚未進入環境）。
+- `let` 使用 `let x := e; body` 形式（分號，不是排版）。
+- 程式碼區塊沒有版面縮排語意，行末即為命令邊界。

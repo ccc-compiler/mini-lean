@@ -363,6 +363,20 @@ impl Global {
     }
 }
 
+/// Increment every free de Bruijn index of `t` by `d`.
+pub fn shift(t: &RTerm, d: u32) -> RTerm {
+    match &**t {
+        Term::Sort(l) => t_sort(*l),
+        Term::Var(i) => t_var(i + d),
+        Term::Pi(a, b) => t_pi(shift(a, d), shift(b, d)),
+        Term::Lam(b) => t_lam(shift(b, d)),
+        Term::App(f, x) => t_app(shift(f, d), shift(x, d)),
+        Term::Let(v, b) => t_let(shift(v, d), shift(b, d)),
+        Term::Const(c) => t_const(*c),
+        Term::Lit(n) => t_lit(*n),
+    }
+}
+
 pub fn eval(g: &Global, env: &Env, t: &Term) -> Val {
     match t {
         Term::Sort(l) => Rc::new(Value::Sort(*l)),

@@ -130,3 +130,171 @@ fn sections_auto_apply_variables() {
     )
     .unwrap();
 }
+
+#[test]
+fn church_encoded_logic_is_available() {
+    mini_lean::run_source(
+        "example (p q : Prop) (hp : p) (hq : q) : And p q := And.intro p q hp hq\n\
+         example (p : Prop) (hp : p) : Or p p := Or.inl p p hp\n\
+         example : Exists Nat (fun n => n = 0) := Exists.intro Nat (fun n => n = 0) 0 (Eq.refl Nat 0)\n\
+         example (p q : Prop) (h : Iff p q) : p → q := Iff.mp p q h\n",
+    )
+    .unwrap();
+}
+
+#[test]
+fn classical_reasoning_is_available() {
+    mini_lean::run_source("example (p : Prop) (h : Not (Not p)) : p := byContradiction p h\n")
+        .unwrap();
+}
+
+#[test]
+fn structures_generate_a_record_api() {
+    mini_lean::run_source(
+        "structure Pair (α β : Type) where { fst : α, snd : β }\n\
+         example (α β : Type) (a : α) (b : β) :\n\
+           Eq α (Pair.fst α β (Pair.mk α β a b)) a := Pair.fst_mk α β a b\n\
+         example (α β : Type) (a : α) (b : β) :\n\
+           Eq β (Pair.snd α β (Pair.mk α β a b)) b := Pair.snd_mk α β a b\n\
+         example (α β : Type) (p : Pair α β) :\n\
+           Eq (Pair α β) (Pair.mk α β (Pair.fst α β p) (Pair.snd α β p)) p :=\n\
+           Pair.eta α β p\n",
+    )
+    .unwrap();
+}
+
+#[test]
+fn structure_fields_may_depend_on_parameters() {
+    mini_lean::run_source(
+        "structure Wrapper (α : Type) where { value : α }\n\
+         example (α : Type) (a : α) :\n\
+           Eq α (Wrapper.value α (Wrapper.mk α a)) a := Wrapper.value_mk α a\n",
+    )
+    .unwrap();
+}
+
+#[test]
+fn dependent_structure_fields_are_rejected() {
+    // Projections are opaque, so a field depending on an earlier field could
+    // not be given a well-typed computation axiom.
+    assert!(mini_lean::run_source(
+        "structure Sigma (α : Type) (β : α → Type) where { fst : α, snd : β fst }\n",
+    )
+    .is_err());
+}
+
+#[test]
+fn duplicate_declarations_are_rejected() {
+    assert!(mini_lean::run_source(
+        "structure S where { a : Nat }\nstructure S where { b : Nat }\n"
+    )
+    .is_err());
+}
+
+#[test]
+fn the_three_classical_theorems_are_proved() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples");
+    for name in ["pythagoras.lean", "ftc.lean", "fta.lean"] {
+        let path = dir.join(name);
+        let src = fs::read_to_string(&path).unwrap();
+        if let Err(e) = mini_lean::run_source(&src) {
+            panic!("{}:{}:{}: {}", path.display(), e.line, e.col, e.msg);
+        }
+    }
+}
+
+#[test]
+fn pythagorean_triple_is_verified_by_computation() {
+    let out = mini_lean::run_source("example : (3 ^ 2 + 4 ^ 2) = (5 ^ 2) := rfl\n").unwrap();
+    assert!(out.is_empty());
+}
+
+#[test]
+fn a_bogus_complexity_argument_is_rejected() {
+    assert!(mini_lean::run_source(
+        "axiom Complex : Type\n\
+         axiom Complex.zero : Complex\n\
+         axiom Polynomial : Type\n\
+         axiom Polynomial.eval : Polynomial → Complex → Complex\n\
+         theorem bogus (p : Polynomial) :\n\
+           Exists Complex (fun z => Eq Complex (Polynomial.eval p z) Complex.zero) :=\n\
+           Exists.intro Complex (fun z => Eq Complex (Polynomial.eval p z) Complex.zero) Complex.zero (Eq.refl Complex Complex.zero)\n",
+    )
+    .is_err());
+}
+
+#[test]
+fn dot_notation_resolves_projections() {
+    mini_lean::run_source(
+        "structure Pair (α β : Type) where { fst : α, snd : β }\n\
+         example (α β : Type) (p : Pair α β) :\n\
+           Eq α (p.fst) (Pair.fst α β p) := Eq.refl α (Pair.fst α β p)\n",
+    )
+    .unwrap();
+}
+
+#[test]
+fn structures_inside_sections_carry_the_section_variables() {
+    mini_lean::run_source(
+        "section S\n\
+         variable (R : Type)\n\
+         variable (add : R → R → R)\n\
+         variable (zero : R)\n\
+         structure Additive where {\n\
+           add_assoc : (a b c : R) → add (add a b) c = add a (add b c),\n\
+           add_comm : (a b : R) → add a b = add b a\n\
+         }\n\
+         theorem swap (r : Additive) (a b : R) (h : add a b = add b a) : add a b = add b a := h\n\
+         end S\n",
+    )
+    .unwrap();
+}
+
+fn fenced_lean_blocks(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut rest = text;
+    while let Some(start) = rest.find("```lean\n") {
+        let after = &rest[start + "```lean\n".len()..];
+        match after.find("```") {
+            Some(end) => {
+                out.push(after[..end].to_string());
+                rest = &after[end + 3..];
+            }
+            None => break,
+        }
+    }
+    out
+}
+
+#[test]
+fn documentation_examples_typecheck() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("doc");
+    let mut paths: Vec<PathBuf> = fs::read_dir(&dir)
+        .expect("doc directory")
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| p.extension().map(|x| x == "md").unwrap_or(false))
+        .collect();
+    paths.sort();
+    assert!(!paths.is_empty(), "no documentation found");
+    let mut checked = 0usize;
+    for path in paths {
+        let text = fs::read_to_string(&path).unwrap();
+        for block in fenced_lean_blocks(&text) {
+            if block.contains("expect-error") {
+                continue;
+            }
+            if let Err(e) = mini_lean::run_source(&block) {
+                panic!(
+                    "{}: documentation example failed at {}:{}: {}",
+                    path.display(),
+                    e.line,
+                    e.col,
+                    e.msg
+                );
+            }
+            checked += 1;
+        }
+    }
+    assert!(checked > 0, "no documentation examples found");
+}

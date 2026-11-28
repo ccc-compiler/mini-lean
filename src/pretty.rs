@@ -7,12 +7,56 @@ struct Pp {
     next: usize,
 }
 
+const PP_FRESH_BASE: usize = 1_000_000_000;
+
 pub fn pp_value(g: &Global, v: &Val) -> String {
+    let mut fresh = PP_FRESH_BASE;
+    let start = max_free_level(g, v, &mut fresh);
     let mut ctx = Pp {
         names: Vec::new(),
-        next: 0,
+        next: start,
     };
     pp(g, &mut ctx, v, 0)
+}
+
+/// One plus the largest free variable level in `v`, so that pretty-printing
+/// binders can be assigned fresh levels above all free variables.
+fn max_free_level(g: &Global, v: &Val, fresh: &mut usize) -> usize {
+    match &**v {
+        Value::Sort(_) | Value::Nat(_) => 0,
+        Value::Neutral(n) => max_free_neutral(g, n, fresh),
+        Value::Pi(dom, cl) => {
+            let d = max_free_level(g, dom, fresh);
+            let f = Rc::new(Value::Neutral(Neutral::Var(*fresh)));
+            *fresh += 1;
+            let body = apply_closure(g, cl, f);
+            d.max(max_free_level(g, &body, fresh))
+        }
+        Value::Lam(cl) => {
+            let f = Rc::new(Value::Neutral(Neutral::Var(*fresh)));
+            *fresh += 1;
+            let body = apply_closure(g, cl, f);
+            max_free_level(g, &body, fresh)
+        }
+    }
+}
+
+fn max_free_neutral(g: &Global, n: &Neutral, fresh: &mut usize) -> usize {
+    match n {
+        Neutral::Var(l) => {
+            if *l >= PP_FRESH_BASE {
+                0
+            } else {
+                *l + 1
+            }
+        }
+        Neutral::App(f, x) => max_free_neutral(g, f, fresh).max(max_free_level(g, x, fresh)),
+        Neutral::Const(_, args) => args
+            .iter()
+            .map(|a| max_free_level(g, a, fresh))
+            .max()
+            .unwrap_or(0),
+    }
 }
 
 fn fresh(ctx: &mut Pp) -> (usize, String) {

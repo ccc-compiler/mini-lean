@@ -160,6 +160,37 @@ impl Parser {
                 }
                 Ok(Command::Variable(binders))
             }
+            Tok::Structure => {
+                self.bump();
+                let name = self.ident()?;
+                let params = self.parse_binders()?;
+                self.expect(Tok::Where, "expected `where` after structure name")?;
+                self.expect(Tok::LBrace, "expected `{` after `where`")?;
+                let mut fields = Vec::new();
+                loop {
+                    if self.eat(&Tok::RBrace) {
+                        break;
+                    }
+                    let fname = self.ident()?;
+                    self.expect(Tok::Colon, "expected `:` in structure field")?;
+                    let fty = self.parse_expr()?;
+                    fields.push((fname, fty));
+                    if self.eat(&Tok::Comma) || self.eat(&Tok::Semicolon) {
+                        continue;
+                    }
+                    self.expect(Tok::RBrace, "expected `}` after structure fields")?;
+                    break;
+                }
+                if fields.is_empty() {
+                    let (l, c) = self.here();
+                    return Err(Error::at(l, c, "structure needs at least one field"));
+                }
+                Ok(Command::Structure {
+                    name,
+                    params,
+                    fields,
+                })
+            }
             Tok::Hash => {
                 self.bump();
                 let name = self.ident()?;
@@ -484,17 +515,27 @@ impl Parser {
                 }
                 Tok::Ident(s) => {
                     self.bump();
+                    let ty = if self.eat(&Tok::Colon) {
+                        Some(self.parse_expr()?)
+                    } else {
+                        None
+                    };
                     binders.push(Binder {
                         name: Some(s),
-                        ty: None,
+                        ty,
                         implicit: false,
                     });
                 }
                 Tok::Underscore => {
                     self.bump();
+                    let ty = if self.eat(&Tok::Colon) {
+                        Some(self.parse_expr()?)
+                    } else {
+                        None
+                    };
                     binders.push(Binder {
                         name: None,
-                        ty: None,
+                        ty,
                         implicit: false,
                     });
                 }

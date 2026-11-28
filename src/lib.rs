@@ -10,15 +10,18 @@ use std::path::Path;
 
 use ast::{Binder, Command};
 use core::Global;
-use elab::{elab_axiom_type, elab_definition, elab_theorem, Elab};
+use elab::{elab_axiom_type, elab_definition, elab_structure, elab_theorem, Elab};
 use error::{Error, Result};
 use pretty::pp_value;
+
+const PRELUDE: &str = include_str!("prelude.lean");
 
 /// Run a complete source file, returning any `#check` / `#eval` output lines.
 pub fn run_source(src: &str) -> Result<Vec<String>> {
     let toks = lexer::lex(src)?;
     let cmds = parser::parse(toks)?;
     let mut driver = Driver::new();
+    driver.load_prelude()?;
     let mut out = Vec::new();
     for cmd in &cmds {
         if let Some(line) = driver.exec(cmd)? {
@@ -45,6 +48,15 @@ impl Driver {
             g: Global::new(),
             scopes: vec![Vec::new()],
         }
+    }
+
+    fn load_prelude(&mut self) -> Result<()> {
+        let toks = lexer::lex(PRELUDE)?;
+        let cmds = parser::parse(toks)?;
+        for cmd in &cmds {
+            self.exec(cmd)?;
+        }
+        Ok(())
     }
 
     fn active_vars(&self) -> Vec<Binder> {
@@ -124,6 +136,16 @@ impl Driver {
                 let mut all = vars;
                 all.extend_from_slice(binders);
                 let _ = elab_theorem(&self.g, &all, ty, body)?;
+                Ok(None)
+            }
+            Command::Structure {
+                name,
+                params,
+                fields,
+            } => {
+                let vars = self.active_vars();
+                let auto = self.active_names()?;
+                elab_structure(&mut self.g, &vars, &auto, name, params, fields)?;
                 Ok(None)
             }
             Command::Axiom { name, binders, ty } => {
