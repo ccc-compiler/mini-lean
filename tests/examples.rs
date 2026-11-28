@@ -464,3 +464,26 @@ fn the_kernel_term_checker_validates_declarations() {
     )
     .unwrap();
 }
+
+#[test]
+fn have_tactic_adds_a_local_proof() {
+    mini_lean::run_source(
+        "example (a b : Nat) (h1 : a = b) (h2 : b = a) : a = a := by\n\
+           have h3 : a = b := h1;\n\
+           exact Eq.trans _ _ _ _ h3 h2\n\
+         example (p q : Prop) (hp : p) (h : p → q) : q := by\n\
+           have hpq : q := h hp;\n\
+           exact hpq\n",
+    )
+    .unwrap();
+}
+
+#[test]
+fn have_with_wrong_type_is_rejected() {
+    assert!(mini_lean::run_source(
+        "example (a b : Nat) (h : a = b) : a = a := by\n\
+           have h2 : b = b := h;\n\
+           exact h2\n",
+    )
+    .is_err());
+}

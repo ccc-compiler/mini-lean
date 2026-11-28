@@ -46,6 +46,12 @@ pub enum Tactic {
     /// `apply e`: fill the explicit arguments of `e` with holes and check
     /// the result against the goal.
     Apply(Box<Expr>),
+    /// `have h : T := proof`: add a local proof to the context.
+    Have {
+        name: String,
+        ty: Box<Expr>,
+        body: Box<Expr>,
+    },
     Rw(Vec<RwRule>),
     Symm,
 }

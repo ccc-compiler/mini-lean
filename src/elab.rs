@@ -771,6 +771,24 @@ impl<'g> Elab<'g> {
                 }
                 self.check(&term, expected)
             }
+            Tactic::Have { name, ty, body } => {
+                // Elaborate the annotation and the proof, add the binding to
+                // the context, and continue with the remaining tactics.
+                let (tt, tty) = self.infer(ty)?;
+                sort_level(&tty)
+                    .ok_or_else(|| Error::msg("`have` type annotation is not a type"))?;
+                let ty_val = self.eval(&tt);
+                let bt = self.check(body, &ty_val)?;
+                let bv = self.eval(&bt);
+                let start = self.ctx.len();
+                self.push(Some(name.clone()), ty_val, Some(bv));
+                let rest_term = self.check_tactics(rest, expected);
+                self.pop_to(start);
+                let rest_term = rest_term?;
+                // The term keeps the proof as a let-binding; inline it so the
+                // term stays an ordinary application tree.
+                Ok(subst_at(&rest_term, &bt, 0))
+            }
             Tactic::Symm => self.tac_symm(rest, expected),
             Tactic::Rw(rules) => self.tac_rw(rules, rest, expected),
         }

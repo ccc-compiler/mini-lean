@@ -639,6 +639,19 @@ impl Parser {
                 self.bump();
                 Ok(Tactic::Assumption)
             }
+            Tok::Ident(s) if s == "have" => {
+                self.bump();
+                let name = self.ident()?;
+                self.expect(Tok::Colon, "expected `:` after `have` name")?;
+                let ty = self.parse_expr()?;
+                self.expect(Tok::ColEq, "expected `:=` in `have`")?;
+                let body = self.parse_expr()?;
+                Ok(Tactic::Have {
+                    name,
+                    ty: Box::new(ty),
+                    body: Box::new(body),
+                })
+            }
             Tok::Ident(s) if s == "apply" => {
                 self.bump();
                 let e = self.parse_expr()?;
