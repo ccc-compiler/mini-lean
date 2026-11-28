@@ -487,3 +487,71 @@ fn have_with_wrong_type_is_rejected() {
     )
     .is_err());
 }
+
+#[test]
+fn induction_tactic_proves_by_cases() {
+    mini_lean::run_source(
+        "inductive Colour where { red : Colour, green : Colour, blue : Colour }\n\
+         theorem c (x : Colour) : Eq Colour x x := by\n\
+           cases x with\n\
+           | red => exact Eq.refl Colour Colour.red\n\
+           | green => exact Eq.refl Colour Colour.green\n\
+           | blue => exact Eq.refl Colour Colour.blue\n",
+    )
+    .unwrap();
+}
+
+#[test]
+fn induction_tactic_uses_the_recursor_with_ihs() {
+    mini_lean::run_source(
+        "inductive Nat2 where { zero : Nat2, succ : Nat2 → Nat2 }\n\
+         theorem pred_or (n : Nat2) :\n\
+           Or (Eq Nat2 n Nat2.zero)\n\
+              (Exists Nat2 (fun m => Eq Nat2 n (Nat2.succ m))) := by\n\
+           induction n with\n\
+           | zero =>\n\
+             exact Or.inl (Eq Nat2 Nat2.zero Nat2.zero)\n\
+               (Exists Nat2 (fun m => Eq Nat2 Nat2.zero (Nat2.succ m)))\n\
+               (Eq.refl Nat2 Nat2.zero)\n\
+           | succ m ih =>\n\
+             exact Or.inr (Eq Nat2 (Nat2.succ m) Nat2.zero)\n\
+               (Exists Nat2 (fun k => Eq Nat2 (Nat2.succ m) (Nat2.succ k)))\n\
+               (Exists.intro Nat2 (fun k => Eq Nat2 (Nat2.succ m) (Nat2.succ k)) m\n\
+                 (Eq.refl Nat2 (Nat2.succ m)))\n",
+    )
+    .unwrap();
+}
+
+#[test]
+fn induction_on_the_prelude_list() {
+    mini_lean::run_source(
+        "theorem list_refl (α : Type) (l : List α) : Eq (List α) l l := by\n\
+           induction l with\n\
+           | nil => exact Eq.refl (List α) (List.nil α)\n\
+           | cons a t ih => exact Eq.refl (List α) (List.cons α a t)\n",
+    )
+    .unwrap();
+}
+
+#[test]
+fn induction_needs_a_case_for_every_constructor() {
+    assert!(mini_lean::run_source(
+        "inductive Colour where { red : Colour, green : Colour, blue : Colour }\n\
+         theorem c (x : Colour) : Eq Colour x x := by\n\
+           cases x with\n\
+           | red => exact Eq.refl Colour Colour.red\n",
+    )
+    .is_err());
+}
+
+#[test]
+fn induction_needs_the_right_binder_count() {
+    assert!(mini_lean::run_source(
+        "inductive Nat2 where { zero : Nat2, succ : Nat2 → Nat2 }\n\
+         theorem p (n : Nat2) : Eq Nat2 n n := by\n\
+           induction n with\n\
+           | zero => exact Eq.refl Nat2 Nat2.zero\n\
+           | succ => exact Eq.refl Nat2 Nat2.zero\n",
+    )
+    .is_err());
+}

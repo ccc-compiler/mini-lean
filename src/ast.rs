@@ -52,8 +52,25 @@ pub enum Tactic {
         ty: Box<Expr>,
         body: Box<Expr>,
     },
+    /// `induction x with | ctor binders => tactics ...`: structural
+    /// induction / case analysis, compiled to the type's recursor.
+    Induction {
+        scrutinee: Box<Expr>,
+        cases: Vec<IndCase>,
+    },
     Rw(Vec<RwRule>),
     Symm,
+}
+
+/// One branch of an `induction` / `cases` tactic.
+#[derive(Clone, Debug)]
+pub struct IndCase {
+    /// Name of the constructor this case handles.
+    pub ctor: String,
+    /// Names bound to the constructor arguments (and the induction
+    /// hypothesis, for a recursive constructor).
+    pub binders: Vec<String>,
+    pub tactics: Vec<Tactic>,
 }
 
 #[derive(Clone, Debug)]

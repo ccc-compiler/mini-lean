@@ -328,6 +328,168 @@ impl<'g> Elab<'g> {
         Ok((term, ty))
     }
 
+    /// Structural induction on a variable, compiled to the type's recursor.
+    ///
+    /// The motive abstracts the scrutinee out of the goal; each case proves
+    /// the motive applied to the corresponding constructor, with the
+    /// constructor's arguments (and, for a recursive constructor, the
+    /// induction hypothesis) in scope.
+    fn tac_induction(
+        &mut self,
+        scrutinee: &Expr,
+        cases: &[IndCase],
+        expected: &Val,
+    ) -> Result<RTerm> {
+        // The scrutinee must be a variable in the context.
+        let Expr::Var(name) = scrutinee else {
+            return Err(Error::msg("`induction` target must be a variable"));
+        };
+        let Some((idx, ty, _)) = self.lookup(name) else {
+            return Err(Error::msg(format!("unknown identifier `{}`", name)));
+        };
+        let (ind_id, params) = match &*ty {
+            Value::Induct(id, ps) => (*id, ps.clone()),
+            _ => {
+                return Err(Error::msg(format!(
+                    "`induction` needs an inductive type, but `{}` has type {}",
+                    name,
+                    pp_value(self.g, &ty)
+                )))
+            }
+        };
+        let type_name = self.g.consts[ind_id].name.clone();
+        let level = self.universe.unwrap_or(0);
+        let rec_name = match level {
+            0 => format!("{}.rec", type_name),
+            1 => format!("{}.recType", type_name),
+            _ => {
+                return Err(Error::msg(format!(
+                    "`induction` cannot eliminate into universe level {}",
+                    level
+                )))
+            }
+        };
+        let Some(&rec_id) = self.g.names.get(&rec_name) else {
+            return Err(Error::msg(format!("`{}` has no recursor", rec_name)));
+        };
+        let ctor_info: Vec<(String, usize, Option<usize>)> = match &self.g.consts[ind_id].kind {
+            ConstKind::Inductive(data) => data
+                .ctors
+                .iter()
+                .map(|c| (c.name.clone(), c.arity, c.rec_index))
+                .collect(),
+            _ => return Err(Error::msg("malformed inductive type")),
+        };
+
+        // The motive abstracts the scrutinee out of the goal.  The abstracted
+        // variable sits at level `ctx.len()`, one past the context, so the
+        // body is quoted one level deeper and needs no further lifting.
+        let scrutinee_val = self.eval(&t_var(idx));
+        let mut found = false;
+        // The abstraction variable is fresh, one past the context (the same
+        // convention as `rewrite_once`), so it becomes the motive's lambda
+        // binder.
+        let motive_body = quote_abstract(
+            self.g,
+            self.ctx.len() + 1,
+            expected,
+            &scrutinee_val,
+            self.ctx.len(),
+            &mut found,
+        );
+        let motive_term = t_lam(motive_body);
+        let motive_val = self.eval(&motive_term);
+
+        let start = self.ctx.len();
+        let mut branches = Vec::new();
+        for (ci, (ctor_name, arity, rec_index)) in ctor_info.iter().enumerate() {
+            let Some(case) = cases.iter().find(|c| {
+                c.ctor == *ctor_name
+                    || format!("{}.{}", type_name, c.ctor) == format!("{}.{}", type_name, ctor_name)
+                        && c.ctor.rsplit('.').next() == Some(ctor_name.as_str())
+            }) else {
+                self.pop_to(start);
+                return Err(Error::msg(format!(
+                    "`induction` needs a case for constructor `{}`",
+                    ctor_name
+                )));
+            };
+            let expected_binders = arity + usize::from(rec_index.is_some());
+            if case.binders.len() != expected_binders {
+                self.pop_to(start);
+                return Err(Error::msg(format!(
+                    "constructor `{}` expects {} names, but the case binds {}",
+                    ctor_name,
+                    expected_binders,
+                    case.binders.len()
+                )));
+            }
+
+            // The constructor's argument types, in the current context.
+            let ctor_full = format!("{}.{}", type_name, ctor_name);
+            let ctor_id = *self
+                .g
+                .names
+                .get(&ctor_full)
+                .ok_or_else(|| Error::msg("malformed constructor"))?;
+            let doms = self.ctor_arg_types(ctor_id, &params)?;
+
+            let inner = self.ctx.len();
+            let mut arg_vals: Vec<Val> = Vec::new();
+            // The constructor's arguments, in order.
+            for (i, bname) in case.binders.iter().take(*arity).enumerate() {
+                let dom = doms[i].clone();
+                let v = Rc::new(Value::Neutral(Neutral::Var(self.ctx.len())));
+                arg_vals.push(v.clone());
+                self.push(Some(bname.clone()), dom, Some(v));
+            }
+            // Then the induction hypothesis: the motive at the recursive
+            // argument.
+            if let Some(rec_pos) = rec_index {
+                let ih_name = &case.binders[*arity];
+                let ih_ty = apply(self.g, motive_val.clone(), arg_vals[*rec_pos].clone());
+                self.push(Some(ih_name.clone()), ih_ty, None);
+            }
+            // The case's goal: the motive at the constructor application.
+            let mut ctor_args: Vec<Val> = params.clone();
+            ctor_args.extend(arg_vals.iter().cloned());
+            let ctor_val = Rc::new(Value::Ctor(ctor_id, ci, ctor_args));
+            let case_goal = apply(self.g, motive_val.clone(), ctor_val);
+            let branch_term = self.check_tactics(&case.tactics, &case_goal);
+            self.pop_to(inner);
+            let branch_term = match branch_term {
+                Ok(t) => t,
+                Err(e) => {
+                    self.pop_to(start);
+                    return Err(e.prepend(&format!("in case `{}`:", ctor_name)));
+                }
+            };
+            // The recursor's branch is a function of the constructor's
+            // arguments and the induction hypothesis; the proof was elaborated
+            // in exactly that context, so wrapping it in the lambdas needs no
+            // re-indexing.
+            let k = arity + usize::from(rec_index.is_some());
+            let mut wrapped = branch_term;
+            for _ in 0..k {
+                wrapped = t_lam(wrapped);
+            }
+            branches.push(wrapped);
+        }
+        self.pop_to(start);
+
+        // `rec params motive br1 .. brk scrutinee`.
+        let mut term = t_const(rec_id);
+        for p in &params {
+            term = t_app(term, quote(self.g, self.ctx.len(), p));
+        }
+        term = t_app(term, motive_term);
+        for b in branches {
+            term = t_app(term, b);
+        }
+        term = t_app(term, t_var(idx));
+        Ok(term)
+    }
+
     fn apply_pi(&mut self, ty: &Val, arg: &RTerm) -> Result<Val> {
         let Value::Pi(_, clo, _) = &**ty else {
             return Err(Error::msg("expected a function type"));
@@ -788,6 +950,14 @@ impl<'g> Elab<'g> {
                 // The term keeps the proof as a let-binding; inline it so the
                 // term stays an ordinary application tree.
                 Ok(subst_at(&rest_term, &bt, 0))
+            }
+            Tactic::Induction { scrutinee, cases } => {
+                if !rest.is_empty() {
+                    return Err(Error::msg(
+                        "`induction` closes the goal; remove trailing tactics",
+                    ));
+                }
+                self.tac_induction(scrutinee, cases, expected)
             }
             Tactic::Symm => self.tac_symm(rest, expected),
             Tactic::Rw(rules) => self.tac_rw(rules, rest, expected),
@@ -1663,9 +1833,9 @@ fn is_recursive_arg(ty: &Expr, name: &str, explicit: &[String]) -> bool {
 // Kernel-term type checking
 // ---------------------------------------------------------------------------
 
-/// Pretty-print a kernel term by evaluating it.
-fn pp_term(g: &Global, t: &RTerm) -> String {
-    pp_value(g, &eval(g, &Env::new(), t))
+/// Pretty-print a kernel term by evaluating it in the given context.
+fn pp_term(g: &Global, ctx: &[Binding], t: &RTerm) -> String {
+    pp_value(g, &eval(g, &elab_env(ctx), t))
 }
 
 /// Check the zonked type (and body, if any) of a declaration before it is
@@ -1678,12 +1848,12 @@ fn validate_term(
 ) -> Result<()> {
     let mut check_ctx = ctx.to_vec();
     check_core_term(g, &mut check_ctx, tyterm, None)
-        .map_err(|e| e.prepend(&format!("in type {}:", pp_term(g, tyterm))))?;
+        .map_err(|e| e.prepend(&format!("in type {}:", pp_term(g, ctx, tyterm))))?;
     if let Some(bodyterm) = bodyterm {
         let ty_val = eval(g, &elab_env(ctx), tyterm);
         let mut check_ctx = ctx.to_vec();
         check_core_term(g, &mut check_ctx, bodyterm, Some(&ty_val))
-            .map_err(|e| e.prepend(&format!("in body {}:", pp_term(g, bodyterm))))?;
+            .map_err(|e| e.prepend(&format!("in body {}:", pp_term(g, ctx, bodyterm))))?;
     }
     Ok(())
 }

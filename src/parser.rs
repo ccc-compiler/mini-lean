@@ -618,6 +618,12 @@ impl Parser {
 
     fn parse_by(&mut self) -> Result<Expr> {
         self.bump(); // by
+        Ok(Expr::By(self.parse_tactic_seq()?))
+    }
+
+    /// A `;`-separated tactic sequence; stops at `|` so that `induction`
+    /// branches can be parsed.
+    fn parse_tactic_seq(&mut self) -> Result<Vec<Tactic>> {
         let mut tactics = Vec::new();
         loop {
             tactics.push(self.parse_tactic()?);
@@ -626,7 +632,7 @@ impl Parser {
             }
             break;
         }
-        Ok(Expr::By(tactics))
+        Ok(tactics)
     }
 
     fn parse_tactic(&mut self) -> Result<Tactic> {
@@ -638,6 +644,35 @@ impl Parser {
             Tok::Ident(s) if s == "assumption" => {
                 self.bump();
                 Ok(Tactic::Assumption)
+            }
+            Tok::Ident(s) if s == "induction" || s == "cases" => {
+                self.bump();
+                let scrutinee = self.parse_expr()?;
+                self.expect(Tok::With, "expected `with` after the induction target")?;
+                let mut cases = Vec::new();
+                while self.eat(&Tok::Bar) {
+                    let ctor = self.ident()?;
+                    let mut binders = Vec::new();
+                    while let Tok::Ident(b) = self.peek().clone() {
+                        self.bump();
+                        binders.push(b);
+                    }
+                    self.expect(Tok::FatArrow, "expected `=>` in induction case")?;
+                    let tactics = self.parse_tactic_seq()?;
+                    cases.push(IndCase {
+                        ctor,
+                        binders,
+                        tactics,
+                    });
+                }
+                if cases.is_empty() {
+                    let (l, c) = self.here();
+                    return Err(Error::at(l, c, "`induction` needs at least one case"));
+                }
+                Ok(Tactic::Induction {
+                    scrutinee: Box::new(scrutinee),
+                    cases,
+                })
             }
             Tok::Ident(s) if s == "have" => {
                 self.bump();
