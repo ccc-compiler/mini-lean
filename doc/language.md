@@ -62,7 +62,7 @@ def f3 (α : Type) (β : α → Type) (a : α) : β a := default_of α β a
 | `let x := e; body`、`let x : T := e; body` | 區域綁定 |
 | `by t1; t2; …` | tactic 區塊 |
 | `match e with \| ctor x … => body` | 模式匹配（編譯成 recursor） |
-| `_` | 洞（僅用於宣告的隱含綁定） |
+| `_` | 洞：一個待解的 metavariable，由 unification 求解 |
 
 Pi 型別可寫成前綴式或箭頭式：
 
@@ -101,6 +101,7 @@ prelude 另有 `Eq.symm`、`Eq.trans`、`Eq.rec`。
 | `rw [h]` | 以 `h` 重寫目標；`rw [h1, h2]` 依序重寫 |
 | `rw [← h]` | 反向重寫（以 `h` 的右端換成左端） |
 | `symm` | 把目標等式左右互換，再交給後續 tactic |
+| `apply e` | 以洞填入 `e` 的顯式參數，把結論與目標統一（`apply` 必須關閉目標） |
 
 `rw` 會把目標中**所有**與被重寫項定義相等（conversion）的子項換掉，並用
 `Eq.rec`（反向時用 `Eq.symm`）搬運證明。若 `rw` 之後沒有其他 tactic，且剩下
@@ -113,6 +114,10 @@ example : f 0 = 1 := by rw [h]
 example : 1 = f 0 := by rw [← h]
 example (a b c : Nat) (h1 : a = b) (h2 : b = c) : a = c := by rw [h1, h2]
 example (a b : Nat) (h : a = b) : b = a := by symm; exact h
+
+-- apply：以洞填入引數，結論與目標統一
+axiom add_zero_ax (n : Nat) : n + 0 = n
+example (m : Nat) : m + 0 = m := by apply add_zero_ax
 ```
 
 `rw` 找不到被重寫項時會報錯：
@@ -329,7 +334,44 @@ def head (α : Type) (l : List α) : Option α :=
 `match` 的結果是**可定義化計算**的： scrutinee 是建構子時，整個匹配會歸約成
 對應分支的值。
 
-## 8. Prelude
+## 8. 隱含參數與洞
+
+宣告可以用 `{…}` 宣告**隱含參數**；使用時會自動插入 metavariable，並由
+unification（實際引數的型別或整個項的預期型別）求解：
+
+```lean
+def id2 {α : Type} (x : α) : α := x
+#eval id2 5
+example : id2 5 = 5 := rfl
+
+def applyNat (f : Nat → Nat) (n : Nat) : Nat := f n
+#eval applyNat id2 3
+```
+
+注意事項：
+
+* 隱含參數**無法**用位置方式補上（沒有命名參語法）；它們只能靠 unification 求解。
+* `rw` 的規則必須是完全套用的等式；一條左端還是 metavariable 的規則會把整個
+  目標吞掉，因此不支援。
+* `Eq` 的型別參數必須落在 `Type`（引擎沒有宇宙多態），所以不能直接對兩個
+  **證明**（Prop 的元素）寫 `Eq`。
+
+洞 `_` 是顯式的 metavariable，型別就是預期型別：
+
+```lean
+example (a b : Nat) (h1 : a = b) (h2 : b = a) : a = a :=
+  Eq.trans _ _ _ _ h1 h2
+example (p q : Prop) (h : And p q) : p := And.left _ _ h
+```
+
+解不開的洞是錯誤（`cannot infer implicit argument`）：
+
+```lean
+def bad : Nat := _
+-- expect-error: 無法推導這個洞
+```
+
+## 9. Prelude
 
 每個檔案在解析前會先載入 `src/prelude.lean`，其中用 Church 編碼定義了：
 
@@ -357,7 +399,7 @@ example : Exists Nat (fun n => n = 0) :=
 example (p : Prop) (h : Not (Not p)) : p := byContradiction p h
 ```
 
-## 9. 內建型別與運算
+## 10. 內建型別與運算
 
 | 名稱 | 說明 |
 | --- | --- |
@@ -379,12 +421,12 @@ example (p : Prop) (h : Not (Not p)) : p := byContradiction p h
 #eval Nat.beq 3 3
 ```
 
-## 10. 限制
+## 11. 限制
 
 - `Nat` 與 `Bool` 是內建的常數（`Nat` 沒有 recursor，因此無法對 Nat 做歸納）；
   其他歸納型別可用 `inductive` 宣告。
-- 沒有隱含參數、typeclass、instance 搜尋；`structure` / `inductive` 的參數要
-  手動給出（或用點記法）。
+- 有隱含參數（`{x : T}`），但沒有 typeclass、instance 搜尋與命名參數；
+  隱含參數只能靠 unification 求解。
 - 沒有 quotient type、proof irrelevance、function extensionality；`classical`
   是 prelude 中唯一宣告的邏輯公理。
 - 沒有遞迴定義（宣告時名字尚未進入環境）。
