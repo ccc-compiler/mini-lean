@@ -55,9 +55,11 @@ mathlib 級系統，需要依序補上什麼。
    尚未完成：typeclass / instance 搜尋（需要 instance 登錄表 + 依目標型別
    搜尋與 backtracking）、命名參數（`(α := T)`）、`rw` 對隱含參數引理的
    高階匹配。
-3. **quotient type**
-   用來建構 `Int`、`Rat`、`Real`（Cauchy 序列）、多項式環，並支援
-   quotient soundness。
+3. **quotient type** ✅ 已完成
+   kernel 內建 `Quot` / `Quot.mk` / `Quot.lift` / `Quot.ind`（定義化歸約）與
+   `Quot.sound` 公理；`examples/quotient.lean` 用它建構了整數（自然數對的
+   商）並以 `Quot.lift` 定義了可計算的 negation。
+   尚未完成：用 quotient 實際建構 `Int` / `Rat` 的完整函式庫（運算與律）。
 4. **戰術擴充**：`apply` ✅、`have` ✅、`induction` / `cases` ✅（編譯成
    recursor，含歸納假設）；尚缺：`calc`、`simp`、`ring`、`linarith`。
 5. **從零建構分析**：極限與連續、`Real` 的完备性、導數、Riemann 積分，然後

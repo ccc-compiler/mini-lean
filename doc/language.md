@@ -424,6 +424,8 @@ def bad : Nat := _
 | `Ne α a b` | `Not (Eq α a b)` |
 | `classical` | 公理：`(p : Prop) → Not (Not p) → p` |
 | `List`、`Option` | prelude 中的歸納型別（含 recursor） |
+| `Quot`、`Quot.mk`、`Quot.lift`、`Quot.ind` | 商型別（kernel 內建計算） |
+| `Quot.sound` | 公理：`r a b → Eq (Quot α r) (Quot.mk α r a) (Quot.mk α r b)` |
 
 並提供引理：`False.elim`、`Not.elim`、`And.intro/left/right/elim`、
 `Or.inl/inr/elim`、`Exists.intro/elim`、`Iff.intro/mp/mpr`、`byContradiction`。
@@ -464,8 +466,8 @@ example (p : Prop) (h : Not (Not p)) : p := byContradiction p h
   其他歸納型別可用 `inductive` 宣告。
 - 有隱含參數（`{x : T}`），但沒有 typeclass、instance 搜尋與命名參數；
   隱含參數只能靠 unification 求解。
-- 沒有 quotient type、proof irrelevance、function extensionality；`classical`
-  是 prelude 中唯一宣告的邏輯公理。
+- 有商型別（`Quot` + `Quot.sound` 公理）；沒有 proof irrelevance、function
+  extensionality；`classical` 與 `Quot.sound` 是 prelude 中僅有的兩個邏輯公理。
 - 沒有遞迴定義（宣告時名字尚未進入環境）。
 - `let` 使用 `let x := e; body` 形式（分號，不是排版）。
 - 程式碼區塊沒有版面縮排語意，行末即為命令邊界。

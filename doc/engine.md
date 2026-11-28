@@ -42,6 +42,7 @@ Sort(l) | Pi(dom, closure) | Lam(closure) | Nat(n) | Neutral(...)
   形式，用來表示無法展開的項（例如公理、含有自由變數的項）。
 * `Value::Induct(id, params)` 是套用了參數的歸納型別；`Value::Ctor(id, index,
   args)` 是套用完整的建構子。
+* `Value::QuotType(α, r)` 是商型別；`Value::QuotMk(α, r, a)` 是代表元。
 * `Global` 是常數表：`ConstDef { name, ty, kind, arity, auto_vars }`。
   `kind` 分為 `Def(body)`、`Axiom`、`Builtin(op)`、`Inductive(data)`、
   `Constructor(data, index)`、`Recursor(data, level)`。
@@ -102,6 +103,12 @@ recursor 的引數配置是「參數 → motive → 各建構子的分支 → �
 
 因此 recursor 的計算是**定義化**的，`List.recType … (List.cons a l)` 會直接
 歸約成分支的結果。
+
+商型別的計算由 kernel 提供（`ConstKind::QuotType / QuotMk / QuotLift /
+QuotInd`）：`Quot α r` 與 `Quot.mk α r a` 歸約成 canonical 值；
+`Quot.lift … (Quot.mk … a)` 與 `Quot.ind … (Quot.mk … a)` 歸約成函數作用在
+`a` 上。四個常數在 prelude 以公理形式宣告型別，`Global::install_quot` 再把
+kind 換成 kernel 版本；`Quot.sound` 維持公理。
 
 ## `match` 的編譯
 

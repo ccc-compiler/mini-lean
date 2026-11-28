@@ -24,6 +24,8 @@ syntax:
 - `structure` declarations (single-constructor inductives): projections are
   definitions, fields may depend on earlier fields, plus dot notation `r.field`
 - `match` expressions, compiled to the recursor of the scrutinee's type
+- quotient types: `Quot`/`Quot.mk`/`Quot.lift`/`Quot.ind` with definitional
+  reduction, plus the `Quot.sound` axiom
 - a built-in prelude (`src/prelude.lean`) with Church-encoded logic: `And`,
   `Or`, `Not`, `Exists`, `Iff`, `True`, `False`, `Ne`, and a `classical` axiom
 - `#check` and `#eval`
@@ -137,6 +139,7 @@ Notable restrictions (intentionally, to keep the engine micro-sized):
   `mul_neg`, and friends
 - `examples/structures.lean` — records, projections, eta, dot notation
 - `examples/inductive.lean` — inductive types, recursors, pattern matching
+- `examples/quotient.lean` — the integers as a quotient of pairs of naturals
 - `examples/pythagoras.lean` — the Pythagorean theorem (arithmetic and
   inner-product-space forms)
 - `examples/ftc.lean` — the Fundamental Theorem of Calculus
