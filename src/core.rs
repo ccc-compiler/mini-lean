@@ -445,19 +445,10 @@ pub fn lift(t: &RTerm, d: u32, cutoff: u32) -> RTerm {
     }
 }
 
-/// Increment every de Bruijn index of `t` by `d` (no cutoff).
+/// Shift every *free* de Bruijn index of `t` by `d` (bound variables are
+/// protected by the recursion).
 pub fn shift(t: &RTerm, d: u32) -> RTerm {
-    match &**t {
-        Term::Sort(l) => t_sort(*l),
-        Term::Var(i) => t_var(i + d),
-        Term::Pi(a, b, imp) => Rc::new(Term::Pi(shift(a, d), shift(b, d), *imp)),
-        Term::Lam(b) => t_lam(shift(b, d)),
-        Term::App(f, x) => t_app(shift(f, d), shift(x, d)),
-        Term::Let(v, b) => t_let(shift(v, d), shift(b, d)),
-        Term::Const(c) => t_const(*c),
-        Term::Lit(n) => t_lit(*n),
-        Term::Meta(i) => t_meta(*i),
-    }
+    lift(t, d, 0)
 }
 
 pub fn eval(g: &Global, env: &Env, t: &Term) -> Val {

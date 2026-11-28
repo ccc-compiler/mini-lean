@@ -25,6 +25,12 @@ impl Error {
             msg: msg.into(),
         }
     }
+
+    /// Prepend context to the error message.
+    pub fn prepend(mut self, prefix: &str) -> Error {
+        self.msg = format!("{} {}", prefix, self.msg);
+        self
+    }
 }
 
 impl fmt::Display for Error {

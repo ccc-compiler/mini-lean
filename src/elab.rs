@@ -121,7 +121,7 @@ impl<'g> Elab<'g> {
                         // re-index it for the binders we are under.
                         let ctx_len = self.ctx.len() as u32;
                         let quoted = quote(self.g, self.ctx.len(), v);
-                        Ok(lift(&quoted, depth as u32 - ctx_len, ctx_len))
+                        Ok(lift(&quoted, depth as u32 - ctx_len, 0))
                     }
                     None => Err(Error::msg(format!(
                         "cannot infer implicit argument ?m{}",
@@ -445,7 +445,11 @@ impl<'g> Elab<'g> {
         let branches: Vec<RTerm> = branches.into_iter().map(|b| b.unwrap()).collect();
 
         // The compiled match: `rec params (fun _ => expected) br1 .. brk x`.
-        let motive = t_lam(quote(self.g, self.ctx.len(), expected));
+        // The quoted expected type lives in the current context; wrapping it
+        // in the motive's lambda puts its free variables one binder deeper,
+        // so it has to be lifted.
+        let quoted_expected = quote(self.g, self.ctx.len(), expected);
+        let motive = t_lam(lift(&quoted_expected, 1, 0));
         let mut term = t_const(rec_id);
         for p in &params {
             term = t_app(term, quote(self.g, self.ctx.len(), p));
@@ -578,7 +582,7 @@ impl<'g> Elab<'g> {
         self.push(name.clone(), vty, Some(vval));
         let (bterm, bty) = self.infer(body)?;
         self.pop_to(start);
-        Ok((t_let(vterm, bterm), bty))
+        Ok((subst_at(&bterm, &vterm, 0), bty))
     }
 
     pub fn check(&mut self, e: &Expr, expected: &Val) -> Result<RTerm> {
@@ -686,7 +690,7 @@ impl<'g> Elab<'g> {
         self.push(name.clone(), vty, Some(vval));
         let bterm = self.check(body, expected)?;
         self.pop_to(start);
-        Ok(t_let(vterm, bterm))
+        Ok(subst_at(&bterm, &vterm, 0))
     }
 
     fn check_tactics(&mut self, ts: &[Tactic], expected: &Val) -> Result<RTerm> {
@@ -982,9 +986,10 @@ pub fn elab_definition(
         }
     };
 
-    let tyterm = wrap_pi(doms, result_term);
-    let bodyterm = wrap_lam(n, body_term);
-    Ok((el.zonk(0, &tyterm)?, el.zonk(0, &bodyterm)?))
+    let tyterm = el.zonk(0, &wrap_pi(doms, result_term))?;
+    let bodyterm = el.zonk(0, &wrap_lam(n, body_term))?;
+    validate_term(g, &el.ctx, &tyterm, Some(&bodyterm))?;
+    Ok((tyterm, bodyterm))
 }
 
 pub fn elab_theorem(
@@ -1003,9 +1008,10 @@ pub fn elab_theorem(
     let tv = el.eval(&tt);
     let bt = el.check(body, &tv)?;
 
-    let tyterm = wrap_pi(doms, tt);
-    let bodyterm = wrap_lam(n, bt);
-    Ok((el.zonk(0, &tyterm)?, el.zonk(0, &bodyterm)?))
+    let tyterm = el.zonk(0, &wrap_pi(doms, tt))?;
+    let bodyterm = el.zonk(0, &wrap_lam(n, bt))?;
+    validate_term(g, &el.ctx, &tyterm, Some(&bodyterm))?;
+    Ok((tyterm, bodyterm))
 }
 
 pub fn elab_axiom_type(g: &Global, binders: &[Binder], ty: &Expr) -> Result<RTerm> {
@@ -1013,7 +1019,9 @@ pub fn elab_axiom_type(g: &Global, binders: &[Binder], ty: &Expr) -> Result<RTer
     let doms = elab_params(&mut el, binders)?;
     let (tt, tty) = el.infer(ty)?;
     sort_level(&tty).ok_or_else(|| Error::msg("axiom type is not a type"))?;
-    el.zonk(0, &wrap_pi(doms, tt))
+    let tyterm = el.zonk(0, &wrap_pi(doms, tt))?;
+    validate_term(g, &el.ctx, &tyterm, None)?;
+    Ok(tyterm)
 }
 
 pub fn check_expr(g: &Global, e: &Expr) -> Result<(RTerm, Val)> {
@@ -1171,6 +1179,12 @@ pub fn elab_structure(
         .map(|(n, t)| (Some(n.clone()), t.clone()))
         .collect();
     for (i, (fname, _fty)) in fields.iter().enumerate() {
+        // `Eq` requires its type argument to live in `Type`, so a Prop-valued
+        // field gets no computation axiom (the projection already computes
+        // definitionally).
+        if field_levels[i] == 0 {
+            continue;
+        }
         let mut mk_args = explicit_vars.clone();
         for (n, _) in fields.iter() {
             mk_args.push(mk_var(n));
@@ -1625,4 +1639,186 @@ fn is_recursive_arg(ty: &Expr, name: &str, explicit: &[String]) -> bool {
             .iter()
             .zip(explicit.iter())
             .all(|(a, n)| matches!(a, Expr::Var(v) if v == n))
+}
+
+// ---------------------------------------------------------------------------
+// Kernel-term type checking
+// ---------------------------------------------------------------------------
+
+/// Pretty-print a kernel term by evaluating it.
+fn pp_term(g: &Global, t: &RTerm) -> String {
+    pp_value(g, &eval(g, &Env::new(), t))
+}
+
+/// Check the zonked type (and body, if any) of a declaration before it is
+/// stored in the environment.
+fn validate_term(
+    g: &Global,
+    ctx: &[Binding],
+    tyterm: &RTerm,
+    bodyterm: Option<&RTerm>,
+) -> Result<()> {
+    let mut check_ctx = ctx.to_vec();
+    check_core_term(g, &mut check_ctx, tyterm, None)
+        .map_err(|e| e.prepend(&format!("in type {}:", pp_term(g, tyterm))))?;
+    if let Some(bodyterm) = bodyterm {
+        let ty_val = eval(g, &elab_env(ctx), tyterm);
+        let mut check_ctx = ctx.to_vec();
+        check_core_term(g, &mut check_ctx, bodyterm, Some(&ty_val))
+            .map_err(|e| e.prepend(&format!("in body {}:", pp_term(g, bodyterm))))?;
+    }
+    Ok(())
+}
+
+/// Substitute `x` for the innermost variable (de Bruijn index `depth`) of `t`.
+fn subst_at(t: &RTerm, x: &RTerm, depth: u32) -> RTerm {
+    match &**t {
+        Term::Sort(l) => t_sort(*l),
+        Term::Var(i) => {
+            if *i == depth {
+                lift(x, depth, 0)
+            } else if *i > depth {
+                t_var(i - 1)
+            } else {
+                t_var(*i)
+            }
+        }
+        Term::Pi(a, b, imp) => Rc::new(Term::Pi(
+            subst_at(a, x, depth),
+            subst_at(b, x, depth + 1),
+            *imp,
+        )),
+        Term::Lam(b) => t_lam(subst_at(b, x, depth + 1)),
+        Term::App(f, y) => t_app(subst_at(f, x, depth), subst_at(y, x, depth)),
+        Term::Let(v, b) => t_let(subst_at(v, x, depth), subst_at(b, x, depth + 1)),
+        Term::Const(c) => t_const(*c),
+        Term::Lit(n) => t_lit(*n),
+        Term::Meta(i) => t_meta(*i),
+    }
+}
+
+/// Type-check a kernel term (with an optional expected type) and return its
+/// type.
+///
+/// This runs on *zonked* terms, right before they are stored in the
+/// environment, so a term produced by elaboration (including one whose
+/// metavariables were solved by unification) cannot enter the environment
+/// unless it really type-checks.
+fn check_core_term(
+    g: &Global,
+    ctx: &mut Vec<Binding>,
+    t: &RTerm,
+    expected: Option<&Val>,
+) -> Result<Val> {
+    let ty = match &**t {
+        Term::Sort(l) => Rc::new(Value::Sort(l + 1)),
+        Term::Lit(_) => eval(g, &Env::new(), &t_const(g.nat)),
+        Term::Const(c) => g.const_type(*c),
+        Term::Meta(_) => {
+            return Err(Error::msg("ill-typed term: unsolved metavariable"));
+        }
+        Term::Var(i) => {
+            let n = ctx.len();
+            let i = *i as usize;
+            if i >= n {
+                return Err(Error::msg(format!(
+                    "ill-typed term: de Bruijn index {} out of range",
+                    i
+                )));
+            }
+            ctx[n - 1 - i].ty.clone()
+        }
+        Term::Pi(a, b, _) => {
+            let ta = check_core_term(g, ctx, a, None)?;
+            let la = sort_level(&ta)
+                .ok_or_else(|| Error::msg("ill-typed term: Pi domain is not a type"))?;
+            let av = eval(g, &elab_env(ctx), a);
+            ctx.push(Binding {
+                name: "#".to_string(),
+                ty: av,
+                value: None,
+            });
+            let tb = check_core_term(g, ctx, b, None);
+            ctx.pop();
+            let tb = tb?;
+            let lb = sort_level(&tb)
+                .ok_or_else(|| Error::msg("ill-typed term: Pi codomain is not a type"))?;
+            // Impredicative Prop, matching infer_pi.
+            Rc::new(Value::Sort(if lb == 0 { 0 } else { la.max(lb) }))
+        }
+        Term::Lam(b) => {
+            let Some(exp) = expected else {
+                return Err(Error::msg(
+                    "ill-typed term: lambda without an expected type",
+                ));
+            };
+            let Value::Pi(dom, clo, _) = &**exp else {
+                return Err(Error::msg(
+                    "ill-typed term: lambda against a non-function type",
+                ));
+            };
+            ctx.push(Binding {
+                name: "#".to_string(),
+                ty: dom.clone(),
+                value: None,
+            });
+            let fresh = Rc::new(Value::Neutral(Neutral::Var(ctx.len() - 1)));
+            let body_ty = apply_closure(g, clo, fresh);
+            let r = check_core_term(g, ctx, b, Some(&body_ty));
+            ctx.pop();
+            r?;
+            exp.clone()
+        }
+        Term::App(f, x) => {
+            // A beta-redex is checked after substitution.
+            if let Term::Lam(body) = &**f {
+                let redex = subst_at(body, x, 0);
+                return check_core_term(g, ctx, &redex, expected);
+            }
+            let tf = check_core_term(g, ctx, f, None)?;
+            let Value::Pi(dom, clo, _) = &*tf else {
+                return Err(Error::msg("ill-typed term: applying a non-function"));
+            };
+            check_core_term(g, ctx, x, Some(dom))?;
+            let xv = eval(g, &elab_env(ctx), x);
+            apply_closure(g, clo, xv)
+        }
+        Term::Let(v, b) => {
+            let tv = check_core_term(g, ctx, v, None)?;
+            let vv = eval(g, &elab_env(ctx), v);
+            ctx.push(Binding {
+                name: "#".to_string(),
+                ty: tv,
+                value: Some(vv),
+            });
+            let r = check_core_term(g, ctx, b, expected);
+            ctx.pop();
+            r?
+        }
+    };
+    if let Some(exp) = expected {
+        let mut c = ConvCtx::without_metas(ctx.len());
+        if !conv(g, &mut c, &ty, exp) {
+            return Err(Error::msg(format!(
+                "ill-typed term: expected {}, got {}",
+                pp_value(g, exp),
+                pp_value(g, &ty)
+            )));
+        }
+    }
+    Ok(ty)
+}
+
+/// The evaluation environment for a context of bindings: binder `i` is the
+/// neutral variable at level `i`, unless it has a known value.
+fn elab_env(ctx: &[Binding]) -> Env {
+    let mut env = Env::new();
+    for (i, b) in ctx.iter().enumerate() {
+        let v = match &b.value {
+            Some(v) => v.clone(),
+            None => Rc::new(Value::Neutral(Neutral::Var(i))),
+        };
+        env = env.extend(v);
+    }
+    env
 }

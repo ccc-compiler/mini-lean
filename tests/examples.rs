@@ -455,3 +455,12 @@ fn apply_with_non_matching_conclusion_is_rejected() {
     )
     .is_err());
 }
+
+#[test]
+fn the_kernel_term_checker_validates_declarations() {
+    mini_lean::run_source(
+        "def ok (n : Nat) : Nat := n + 1\n\
+         theorem ok2 (a b : Nat) (h : a = b) : b = a := Eq.symm Nat a b h\n",
+    )
+    .unwrap();
+}
