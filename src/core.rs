@@ -11,12 +11,16 @@ pub type Val = Rc<Value>;
 pub enum Term {
     Sort(Level),
     Var(u32),
-    Pi(RTerm, RTerm),
+    /// A Pi type; the flag marks an implicit binder.
+    Pi(RTerm, RTerm, bool),
     Lam(RTerm),
     App(RTerm, RTerm),
     Let(RTerm, RTerm),
     Const(usize),
     Lit(u64),
+    /// An elaboration-time metavariable.  It must be solved (and zonked away)
+    /// before a term is stored in the environment.
+    Meta(usize),
 }
 
 pub fn t_sort(l: Level) -> RTerm {
@@ -26,7 +30,15 @@ pub fn t_var(i: u32) -> RTerm {
     Rc::new(Term::Var(i))
 }
 pub fn t_pi(a: RTerm, b: RTerm) -> RTerm {
-    Rc::new(Term::Pi(a, b))
+    Rc::new(Term::Pi(a, b, false))
+}
+
+pub fn t_pi_impl(a: RTerm, b: RTerm) -> RTerm {
+    Rc::new(Term::Pi(a, b, true))
+}
+
+pub fn t_meta(i: usize) -> RTerm {
+    Rc::new(Term::Meta(i))
 }
 pub fn t_lam(b: RTerm) -> RTerm {
     Rc::new(Term::Lam(b))
@@ -47,13 +59,15 @@ pub fn t_lit(n: u64) -> RTerm {
 #[derive(Debug)]
 pub enum Value {
     Sort(Level),
-    Pi(Val, Closure),
+    Pi(Val, Closure, bool),
     Lam(Closure),
     Nat(u64),
     /// An inductive type applied to its parameters.
     Induct(usize, Vec<Val>),
     /// A constructor applied to all of its arguments (parameters first).
     Ctor(usize, usize, Vec<Val>),
+    /// An elaboration-time metavariable.
+    Meta(usize),
     Neutral(Neutral),
 }
 
@@ -407,17 +421,42 @@ impl Global {
     }
 }
 
-/// Increment every free de Bruijn index of `t` by `d`.
+/// Lift the free variables of `t` with de Bruijn index >= `cutoff` by `d`.
+///
+/// Use this to embed a term living in a context of length `cutoff` into a
+/// context that is `d` binders deeper.
+pub fn lift(t: &RTerm, d: u32, cutoff: u32) -> RTerm {
+    match &**t {
+        Term::Sort(l) => t_sort(*l),
+        Term::Var(i) => {
+            if *i >= cutoff {
+                t_var(i + d)
+            } else {
+                t_var(*i)
+            }
+        }
+        Term::Pi(a, b, imp) => Rc::new(Term::Pi(lift(a, d, cutoff), lift(b, d, cutoff + 1), *imp)),
+        Term::Lam(b) => t_lam(lift(b, d, cutoff + 1)),
+        Term::App(f, x) => t_app(lift(f, d, cutoff), lift(x, d, cutoff)),
+        Term::Let(v, b) => t_let(lift(v, d, cutoff), lift(b, d, cutoff + 1)),
+        Term::Const(c) => t_const(*c),
+        Term::Lit(n) => t_lit(*n),
+        Term::Meta(i) => t_meta(*i),
+    }
+}
+
+/// Increment every de Bruijn index of `t` by `d` (no cutoff).
 pub fn shift(t: &RTerm, d: u32) -> RTerm {
     match &**t {
         Term::Sort(l) => t_sort(*l),
         Term::Var(i) => t_var(i + d),
-        Term::Pi(a, b) => t_pi(shift(a, d), shift(b, d)),
+        Term::Pi(a, b, imp) => Rc::new(Term::Pi(shift(a, d), shift(b, d), *imp)),
         Term::Lam(b) => t_lam(shift(b, d)),
         Term::App(f, x) => t_app(shift(f, d), shift(x, d)),
         Term::Let(v, b) => t_let(shift(v, d), shift(b, d)),
         Term::Const(c) => t_const(*c),
         Term::Lit(n) => t_lit(*n),
+        Term::Meta(i) => t_meta(*i),
     }
 }
 
@@ -425,12 +464,13 @@ pub fn eval(g: &Global, env: &Env, t: &Term) -> Val {
     match t {
         Term::Sort(l) => Rc::new(Value::Sort(*l)),
         Term::Var(i) => env.get(*i),
-        Term::Pi(a, b) => Rc::new(Value::Pi(
+        Term::Pi(a, b, imp) => Rc::new(Value::Pi(
             eval(g, env, a),
             Closure {
                 env: env.clone(),
                 body: b.clone(),
             },
+            *imp,
         )),
         Term::Lam(b) => Rc::new(Value::Lam(Closure {
             env: env.clone(),
@@ -443,6 +483,7 @@ pub fn eval(g: &Global, env: &Env, t: &Term) -> Val {
         }
         Term::Const(c) => eval_const(g, *c, Vec::new()),
         Term::Lit(n) => Rc::new(Value::Nat(*n)),
+        Term::Meta(i) => Rc::new(Value::Meta(*i)),
     }
 }
 
@@ -590,16 +631,22 @@ pub fn quote(g: &Global, depth: usize, v: &Val) -> RTerm {
     match &**v {
         Value::Sort(l) => t_sort(*l),
         Value::Nat(n) => t_lit(*n),
-        Value::Pi(dom, cl) => {
+        Value::Pi(dom, cl, imp) => {
             let fresh = Rc::new(Value::Neutral(Neutral::Var(depth)));
             let body = apply_closure(g, cl, fresh);
-            t_pi(quote(g, depth, dom), quote(g, depth + 1, &body))
+            let t = t_pi(quote(g, depth, dom), quote(g, depth + 1, &body));
+            if *imp {
+                t_pi_impl(quote(g, depth, dom), quote(g, depth + 1, &body))
+            } else {
+                t
+            }
         }
         Value::Lam(cl) => {
             let fresh = Rc::new(Value::Neutral(Neutral::Var(depth)));
             let body = apply_closure(g, cl, fresh);
             t_lam(quote(g, depth + 1, &body))
         }
+        Value::Meta(i) => t_meta(*i),
         Value::Induct(id, params) => {
             let mut t = t_const(*id);
             for a in params {
@@ -635,15 +682,39 @@ fn quote_neutral(g: &Global, depth: usize, n: &Neutral) -> RTerm {
     }
 }
 
-pub struct ConvCtx {
+/// The state of an elaboration-time metavariable.
+#[derive(Clone, Debug)]
+pub struct MetaEntry {
+    /// The type of the metavariable, when it is known.
+    pub ty: Option<Val>,
+    /// The solution, once unification has assigned one.
+    pub solution: Option<Val>,
+}
+
+impl MetaEntry {
+    pub fn new(ty: Option<Val>) -> MetaEntry {
+        MetaEntry { ty, solution: None }
+    }
+}
+
+pub struct ConvCtx<'m> {
     pub next: usize,
+    /// Metavariable solutions.  `None` when comparing values that cannot
+    /// contain metavariables (e.g. inside quotation).
+    pub metas: Option<&'m mut Vec<MetaEntry>>,
+}
+
+impl<'m> ConvCtx<'m> {
+    pub fn without_metas(next: usize) -> ConvCtx<'m> {
+        ConvCtx { next, metas: None }
+    }
 }
 
 pub fn conv(g: &Global, c: &mut ConvCtx, a: &Val, b: &Val) -> bool {
     match (&**a, &**b) {
         (Value::Sort(x), Value::Sort(y)) => x == y,
         (Value::Nat(x), Value::Nat(y)) => x == y,
-        (Value::Pi(d1, c1), Value::Pi(d2, c2)) => {
+        (Value::Pi(d1, c1, _), Value::Pi(d2, c2, _)) => {
             if !conv(g, c, d1, d2) {
                 return false;
             }
@@ -675,7 +746,56 @@ pub fn conv(g: &Global, c: &mut ConvCtx, a: &Val, b: &Val) -> bool {
             id1 == id2 && i1 == i2 && a1.iter().zip(a2.iter()).all(|(a, b)| conv(g, c, a, b))
         }
         (Value::Neutral(n1), Value::Neutral(n2)) => conv_neutral(g, c, n1, n2),
+        (Value::Meta(i), _) => solve_meta(g, c, *i, b),
+        (_, Value::Meta(j)) => solve_meta(g, c, *j, a),
         _ => false,
+    }
+}
+
+/// Assign a metavariable, or compare against its existing solution.
+fn solve_meta(g: &Global, c: &mut ConvCtx, i: usize, v: &Val) -> bool {
+    let Some(metas) = c.metas.as_deref_mut() else {
+        return false;
+    };
+    if let Some(sol) = metas[i].solution.clone() {
+        return conv(g, c, &sol, v);
+    }
+    if meta_occurs(i, g, v) {
+        return false;
+    }
+    metas[i].solution = Some(v.clone());
+    true
+}
+
+/// Does metavariable `i` occur in `v`?
+fn meta_occurs(i: usize, g: &Global, v: &Val) -> bool {
+    match &**v {
+        Value::Meta(j) => *j == i,
+        Value::Sort(_) | Value::Nat(_) => false,
+        Value::Neutral(n) => meta_occurs_neutral(i, g, n),
+        Value::Induct(_, params) => params.iter().any(|a| meta_occurs(i, g, a)),
+        Value::Ctor(_, _, args) => args.iter().any(|a| meta_occurs(i, g, a)),
+        Value::Pi(dom, cl, _) => {
+            if meta_occurs(i, g, dom) {
+                return true;
+            }
+            let f = Rc::new(Value::Neutral(Neutral::Var(1_000_000_000)));
+            let body = apply_closure(g, cl, f);
+            meta_occurs(i, g, &body)
+        }
+        Value::Lam(cl) => {
+            let f = Rc::new(Value::Neutral(Neutral::Var(1_000_000_000)));
+            let body = apply_closure(g, cl, f);
+            meta_occurs(i, g, &body)
+        }
+    }
+}
+
+fn meta_occurs_neutral(i: usize, g: &Global, n: &Neutral) -> bool {
+    match n {
+        Neutral::Var(_) => false,
+        Neutral::App(f, x) => meta_occurs_neutral(i, g, f) || meta_occurs(i, g, x),
+        Neutral::Const(_, args) => args.iter().any(|a| meta_occurs(i, g, a)),
     }
 }
 
@@ -716,9 +836,7 @@ pub fn quote_abstract(
     target_level: usize,
     found: &mut bool,
 ) -> RTerm {
-    let mut cc = ConvCtx {
-        next: 1_000_000_000,
-    };
+    let mut cc = ConvCtx::without_metas(1_000_000_000);
     if conv(g, &mut cc, target, v) {
         *found = true;
         return t_var((depth - 1 - target_level) as u32);
@@ -726,13 +844,21 @@ pub fn quote_abstract(
     match &**v {
         Value::Sort(l) => t_sort(*l),
         Value::Nat(n) => t_lit(*n),
-        Value::Pi(dom, cl) => {
+        Value::Pi(dom, cl, imp) => {
             let fresh = Rc::new(Value::Neutral(Neutral::Var(depth)));
             let body = apply_closure(g, cl, fresh);
-            t_pi(
+            let t = t_pi(
                 quote_abstract(g, depth, dom, target, target_level, found),
                 quote_abstract(g, depth + 1, &body, target, target_level, found),
-            )
+            );
+            if *imp {
+                t_pi_impl(
+                    quote_abstract(g, depth, dom, target, target_level, found),
+                    quote_abstract(g, depth + 1, &body, target, target_level, found),
+                )
+            } else {
+                t
+            }
         }
         Value::Lam(cl) => {
             let fresh = Rc::new(Value::Neutral(Neutral::Var(depth)));
@@ -746,6 +872,7 @@ pub fn quote_abstract(
                 found,
             ))
         }
+        Value::Meta(i) => t_meta(*i),
         Value::Induct(id, params) => {
             let mut t = t_const(*id);
             for a in params {

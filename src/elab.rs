@@ -23,6 +23,8 @@ struct RewriteInfo {
 pub struct Elab<'g> {
     pub g: &'g Global,
     pub ctx: Vec<Binding>,
+    /// Elaboration-time metavariables, in creation order.
+    pub metas: Vec<MetaEntry>,
     /// The universe of the type currently being checked, when known.  It is
     /// used to pick the right recursor when compiling a `match`.
     pub universe: Option<Level>,
@@ -33,6 +35,7 @@ impl<'g> Elab<'g> {
         Elab {
             g,
             ctx: Vec::new(),
+            metas: Vec::new(),
             universe: None,
         }
     }
@@ -79,11 +82,54 @@ impl<'g> Elab<'g> {
         None
     }
 
-    fn conv(&self, a: &Val, b: &Val) -> bool {
+    fn conv(&mut self, a: &Val, b: &Val) -> bool {
         let mut c = ConvCtx {
             next: self.ctx.len(),
+            metas: Some(&mut self.metas),
         };
         conv(self.g, &mut c, a, b)
+    }
+
+    /// Create a fresh metavariable.
+    fn new_meta(&mut self, ty: Option<Val>) -> (RTerm, Val) {
+        let id = self.metas.len();
+        self.metas.push(MetaEntry::new(ty));
+        (t_meta(id), Rc::new(Value::Meta(id)))
+    }
+
+    /// Instantiate every solved metavariable in `t`.  Unsolved metavariables
+    /// are an error: the term is about to be stored in the environment.
+    fn zonk(&self, depth: usize, t: &RTerm) -> Result<RTerm> {
+        match &**t {
+            Term::Sort(l) => Ok(t_sort(*l)),
+            Term::Var(i) => Ok(t_var(*i)),
+            Term::Pi(a, b, imp) => {
+                let a = self.zonk(depth, a)?;
+                let b = self.zonk(depth + 1, b)?;
+                Ok(if *imp { t_pi_impl(a, b) } else { t_pi(a, b) })
+            }
+            Term::Lam(b) => Ok(t_lam(self.zonk(depth + 1, b)?)),
+            Term::App(f, x) => Ok(t_app(self.zonk(depth, f)?, self.zonk(depth, x)?)),
+            Term::Let(v, b) => Ok(t_let(self.zonk(depth, v)?, self.zonk(depth + 1, b)?)),
+            Term::Const(c) => Ok(t_const(*c)),
+            Term::Lit(n) => Ok(t_lit(*n)),
+            Term::Meta(i) => {
+                let entry = &self.metas[*i];
+                match &entry.solution {
+                    Some(v) => {
+                        // The solution lives in the elaboration context;
+                        // re-index it for the binders we are under.
+                        let ctx_len = self.ctx.len() as u32;
+                        let quoted = quote(self.g, self.ctx.len(), v);
+                        Ok(lift(&quoted, depth as u32 - ctx_len, ctx_len))
+                    }
+                    None => Err(Error::msg(format!(
+                        "cannot infer implicit argument ?m{}",
+                        i
+                    ))),
+                }
+            }
+        }
     }
 
     fn const_type(&self, id: usize) -> Val {
@@ -102,7 +148,7 @@ impl<'g> Elab<'g> {
                 break;
             };
             let (dom, clo) = match &*ty {
-                Value::Pi(d, c) => (d.clone(), c.clone()),
+                Value::Pi(d, c, _) => (d.clone(), c.clone()),
                 _ => break,
             };
             if !self.conv(&local_ty, &dom) {
@@ -162,7 +208,7 @@ impl<'g> Elab<'g> {
             Expr::App(f, x) => {
                 let (tf, tyf) = self.infer(f)?;
                 match &*tyf {
-                    Value::Pi(dom, clo) => {
+                    Value::Pi(dom, clo, _) => {
                         let ax = self.check(x, dom)?;
                         let av = self.eval(&ax);
                         let res = apply_closure(self.g, clo, av);
@@ -200,7 +246,7 @@ impl<'g> Elab<'g> {
             Expr::Match { .. } => Err(Error::msg(
                 "cannot infer the type of a `match`; annotate it",
             )),
-            Expr::Hole => Err(Error::msg("cannot infer the type of `_`")),
+            Expr::Hole => Ok(self.new_meta(None)),
         }
     }
 
@@ -235,7 +281,7 @@ impl<'g> Elab<'g> {
             let mut cur = pty.clone();
             let mut ok = true;
             for i in 0..k {
-                let Value::Pi(_, clo) = &*cur else {
+                let Value::Pi(_, clo, _) = &*cur else {
                     ok = false;
                     break;
                 };
@@ -245,7 +291,7 @@ impl<'g> Elab<'g> {
             if !ok {
                 continue;
             }
-            if let Value::Pi(dom, _) = &*cur {
+            if let Value::Pi(dom, _, _) = &*cur {
                 if self.conv(dom, &hty) {
                     found = Some(k);
                     break;
@@ -271,7 +317,7 @@ impl<'g> Elab<'g> {
     }
 
     fn apply_pi(&mut self, ty: &Val, arg: &RTerm) -> Result<Val> {
-        let Value::Pi(_, clo) = &**ty else {
+        let Value::Pi(_, clo, _) = &**ty else {
             return Err(Error::msg("expected a function type"));
         };
         let av = self.eval(arg);
@@ -404,14 +450,14 @@ impl<'g> Elab<'g> {
     fn ctor_arg_types(&self, ctor_id: usize, params: &[Val]) -> Result<Vec<Val>> {
         let mut cur = self.g.const_type(ctor_id);
         for pv in params {
-            let Value::Pi(_, clo) = &*cur else {
+            let Value::Pi(_, clo, _) = &*cur else {
                 return Err(Error::msg("malformed constructor type"));
             };
             cur = apply_closure(self.g, clo, pv.clone());
         }
         let mut doms = Vec::new();
         let mut level = self.ctx.len();
-        while let Value::Pi(dom, clo) = &*cur {
+        while let Value::Pi(dom, clo, _) = &*cur {
             doms.push(dom.clone());
             let fresh = Rc::new(Value::Neutral(Neutral::Var(level)));
             level += 1;
@@ -533,6 +579,10 @@ impl<'g> Elab<'g> {
                 body,
             } => self.check_let(name, ty, value, body, expected),
             Expr::Var(name) if name == "rfl" => self.elab_rfl(expected),
+            Expr::Hole => {
+                let (t, _) = self.new_meta(Some(expected.clone()));
+                Ok(t)
+            }
             Expr::By(ts) => self.check_tactics(ts, expected),
             Expr::Match { scrutinee, arms } => self.check_match(scrutinee, arms, expected),
             _ => {
@@ -557,7 +607,7 @@ impl<'g> Elab<'g> {
 
         for b in binders {
             let (dom, clo) = match &*exp {
-                Value::Pi(d, c) => (d.clone(), c.clone()),
+                Value::Pi(d, c, _) => (d.clone(), c.clone()),
                 _ => {
                     self.pop_to(start);
                     return Err(Error::msg(format!(
@@ -652,8 +702,14 @@ impl<'g> Elab<'g> {
                         "`assumption` closes the goal; remove trailing tactics",
                     ));
                 }
-                for (i, b) in self.ctx.iter().enumerate().rev() {
-                    if self.conv(&b.ty, expected) {
+                let candidates: Vec<(usize, Val)> = self
+                    .ctx
+                    .iter()
+                    .enumerate()
+                    .map(|(i, b)| (i, b.ty.clone()))
+                    .collect();
+                for (i, ty) in candidates.into_iter().rev() {
+                    if self.conv(&ty, expected) {
                         let idx = (self.ctx.len() - 1 - i) as u32;
                         return Ok(t_var(idx));
                     }
@@ -787,7 +843,7 @@ impl<'g> Elab<'g> {
         Ok((new_expected, info))
     }
 
-    fn elab_rfl(&self, expected: &Val) -> Result<RTerm> {
+    fn elab_rfl(&mut self, expected: &Val) -> Result<RTerm> {
         if let Value::Neutral(Neutral::Const(c, args)) = &**expected {
             if *c == self.g.eq && args.len() == 3 {
                 let alpha = &args[0];
@@ -795,6 +851,7 @@ impl<'g> Elab<'g> {
                 let y = &args[2];
                 let mut cc = ConvCtx {
                     next: self.ctx.len(),
+                    metas: Some(&mut self.metas),
                 };
                 if conv(self.g, &mut cc, x, y) {
                     let depth = self.ctx.len();
@@ -870,7 +927,7 @@ pub fn elab_definition(
 
     let tyterm = wrap_pi(doms, result_term);
     let bodyterm = wrap_lam(n, body_term);
-    Ok((tyterm, bodyterm))
+    Ok((el.zonk(0, &tyterm)?, el.zonk(0, &bodyterm)?))
 }
 
 pub fn elab_theorem(
@@ -891,7 +948,7 @@ pub fn elab_theorem(
 
     let tyterm = wrap_pi(doms, tt);
     let bodyterm = wrap_lam(n, bt);
-    Ok((tyterm, bodyterm))
+    Ok((el.zonk(0, &tyterm)?, el.zonk(0, &bodyterm)?))
 }
 
 pub fn elab_axiom_type(g: &Global, binders: &[Binder], ty: &Expr) -> Result<RTerm> {
@@ -899,7 +956,7 @@ pub fn elab_axiom_type(g: &Global, binders: &[Binder], ty: &Expr) -> Result<RTer
     let doms = elab_params(&mut el, binders)?;
     let (tt, tty) = el.infer(ty)?;
     sort_level(&tty).ok_or_else(|| Error::msg("axiom type is not a type"))?;
-    Ok(wrap_pi(doms, tt))
+    el.zonk(0, &wrap_pi(doms, tt))
 }
 
 pub fn check_expr(g: &Global, e: &Expr) -> Result<(RTerm, Val)> {

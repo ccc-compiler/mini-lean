@@ -386,3 +386,18 @@ fn match_on_a_constructor_computes() {
     .unwrap();
     assert!(out.is_empty());
 }
+
+#[test]
+fn holes_are_solved_by_unification() {
+    mini_lean::run_source(
+        "example (a b : Nat) (h1 : a = b) (h2 : b = a) : a = a :=\n\
+           Eq.trans _ _ _ _ h1 h2\n\
+         example (p q : Prop) (h : And p q) : p := And.left _ _ h\n",
+    )
+    .unwrap();
+}
+
+#[test]
+fn an_unsolvable_hole_is_rejected() {
+    assert!(mini_lean::run_source("def bad : Nat := _\n").is_err());
+}

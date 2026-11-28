@@ -24,6 +24,7 @@ pub fn pp_value(g: &Global, v: &Val) -> String {
 fn max_free_level(g: &Global, v: &Val, fresh: &mut usize) -> usize {
     match &**v {
         Value::Sort(_) | Value::Nat(_) => 0,
+        Value::Meta(_) => 0,
         Value::Induct(_, params) => params
             .iter()
             .map(|a| max_free_level(g, a, fresh))
@@ -35,7 +36,7 @@ fn max_free_level(g: &Global, v: &Val, fresh: &mut usize) -> usize {
             .max()
             .unwrap_or(0),
         Value::Neutral(n) => max_free_neutral(g, n, fresh),
-        Value::Pi(dom, cl) => {
+        Value::Pi(dom, cl, _) => {
             let d = max_free_level(g, dom, fresh);
             let f = Rc::new(Value::Neutral(Neutral::Var(*fresh)));
             *fresh += 1;
@@ -96,6 +97,7 @@ fn pp(g: &Global, ctx: &mut Pp, v: &Val, prec: u8) -> String {
     match &**v {
         Value::Sort(l) => format_sort(*l),
         Value::Nat(n) => n.to_string(),
+        Value::Meta(i) => format!("?m{}", i),
         Value::Induct(id, params) => {
             let mut s = g.consts[*id].name.clone();
             for a in params {
@@ -113,7 +115,7 @@ fn pp(g: &Global, ctx: &mut Pp, v: &Val, prec: u8) -> String {
             s
         }
         Value::Neutral(n) => pp_neutral(g, ctx, n, prec),
-        Value::Pi(dom, cl) => {
+        Value::Pi(dom, cl, _) => {
             let (lvl, name) = fresh(ctx);
             ctx.names.push((lvl, name.clone()));
             let body = apply_closure(g, cl, Rc::new(Value::Neutral(Neutral::Var(lvl))));
@@ -189,10 +191,11 @@ fn pp_neutral(g: &Global, ctx: &mut Pp, n: &Neutral, prec: u8) -> String {
 fn occurs(g: &Global, v: &Val, level: usize, fresh: &mut usize) -> bool {
     match &**v {
         Value::Sort(_) | Value::Nat(_) => false,
+        Value::Meta(_) => false,
         Value::Induct(_, params) => params.iter().any(|a| occurs(g, a, level, fresh)),
         Value::Ctor(_, _, args) => args.iter().any(|a| occurs(g, a, level, fresh)),
         Value::Neutral(n) => occurs_neutral(g, n, level, fresh),
-        Value::Pi(d, cl) => {
+        Value::Pi(d, cl, _) => {
             if occurs(g, d, level, fresh) {
                 return true;
             }
