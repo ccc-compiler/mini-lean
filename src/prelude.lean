@@ -59,3 +59,15 @@ inductive Option (α : Type) where {
   none : Option α,
   some : α → Option α
 }
+
+-- Quotient types: the types are declared here; the kernel supplies the
+-- computation for Quot, Quot.mk, Quot.lift and Quot.ind (see install_quot).
+axiom Quot (α : Type) (r : α → α → Prop) : Type
+axiom Quot.mk (α : Type) (r : α → α → Prop) (a : α) : Quot α r
+axiom Quot.lift (α β : Type) (r : α → α → Prop) (f : α → β)
+    (h : (a b : α) → r a b → Eq β (f a) (f b)) (q : Quot α r) : β
+axiom Quot.ind (α : Type) (r : α → α → Prop) (m : Quot α r → Prop)
+    (h : (a : α) → m (Quot.mk α r a)) (q : Quot α r) : m q
+-- The only genuine axiom: related elements have equal quotients.
+axiom Quot.sound (α : Type) (r : α → α → Prop) (a b : α) (h : r a b) :
+    Eq (Quot α r) (Quot.mk α r a) (Quot.mk α r b)

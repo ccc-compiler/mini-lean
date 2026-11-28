@@ -56,6 +56,9 @@ impl Driver {
         for cmd in &cmds {
             self.exec(cmd)?;
         }
+        // The quotient constants are declared as axioms above; the kernel
+        // takes over their reduction from here on.
+        self.g.install_quot();
         Ok(())
     }
 

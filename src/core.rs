@@ -68,6 +68,10 @@ pub enum Value {
     Ctor(usize, usize, Vec<Val>),
     /// An elaboration-time metavariable.
     Meta(usize),
+    /// The quotient type `Quot α r`.
+    QuotType(Val, Val),
+    /// `Quot.mk α r a`.
+    QuotMk(Val, Val, Val),
     Neutral(Neutral),
 }
 
@@ -177,6 +181,12 @@ pub enum ConstKind {
     /// The recursor of an inductive type; `level` is the universe of the
     /// motive (`0` for `Prop`, `1` for `Type`).
     Recursor(InductiveData, Level),
+    /// The quotient type former and its computational constants.  Their types
+    /// are declared in the prelude; the kernel supplies the reduction.
+    QuotType,
+    QuotMk,
+    QuotLift,
+    QuotInd,
 }
 
 #[derive(Debug)]
@@ -211,6 +221,10 @@ pub struct Global {
     pub nat_pow: usize,
     pub nat_succ: usize,
     pub nat_beq: usize,
+    pub quot_ty: usize,
+    pub quot_mk: usize,
+    pub quot_lift: usize,
+    pub quot_ind: usize,
 }
 
 impl Default for Global {
@@ -240,6 +254,10 @@ impl Global {
             nat_pow: 0,
             nat_succ: 0,
             nat_beq: 0,
+            quot_ty: 0,
+            quot_mk: 0,
+            quot_lift: 0,
+            quot_ind: 0,
         };
 
         let nat = g.add("Nat", t_sort(1), ConstKind::Axiom, 0);
@@ -416,6 +434,27 @@ impl Global {
         Ok(self.add_full(name, ty, ConstKind::Axiom, 0, auto_vars))
     }
 
+    /// Turn the prelude's `Quot` axioms into kernel constants with
+    /// computational behaviour.  Their types stay as elaborated; only the
+    /// reduction is supplied here.
+    pub fn install_quot(&mut self) {
+        for (name, kind) in [
+            ("Quot", ConstKind::QuotType),
+            ("Quot.mk", ConstKind::QuotMk),
+            ("Quot.lift", ConstKind::QuotLift),
+            ("Quot.ind", ConstKind::QuotInd),
+        ] {
+            let Some(&id) = self.names.get(name) else {
+                continue;
+            };
+            self.consts[id].kind = kind;
+        }
+        self.quot_ty = *self.names.get("Quot").unwrap_or(&0);
+        self.quot_mk = *self.names.get("Quot.mk").unwrap_or(&0);
+        self.quot_lift = *self.names.get("Quot.lift").unwrap_or(&0);
+        self.quot_ind = *self.names.get("Quot.ind").unwrap_or(&0);
+    }
+
     pub fn const_type(&self, id: usize) -> Val {
         eval(self, &Env::new(), &self.consts[id].ty)
     }
@@ -530,6 +569,38 @@ fn eval_const(g: &Global, id: usize, args: Vec<Val>) -> Val {
                 Rc::new(Value::Neutral(Neutral::Const(id, args)))
             }
         }
+        ConstKind::QuotType => {
+            if args.len() == 2 {
+                Rc::new(Value::QuotType(args[0].clone(), args[1].clone()))
+            } else {
+                Rc::new(Value::Neutral(Neutral::Const(id, args)))
+            }
+        }
+        ConstKind::QuotMk => {
+            if args.len() == 3 {
+                Rc::new(Value::QuotMk(
+                    args[0].clone(),
+                    args[1].clone(),
+                    args[2].clone(),
+                ))
+            } else {
+                Rc::new(Value::Neutral(Neutral::Const(id, args)))
+            }
+        }
+        ConstKind::QuotLift => {
+            if args.len() == 6 {
+                reduce_quot_lift(g, &args)
+            } else {
+                Rc::new(Value::Neutral(Neutral::Const(id, args)))
+            }
+        }
+        ConstKind::QuotInd => {
+            if args.len() == 5 {
+                reduce_quot_ind(g, &args)
+            } else {
+                Rc::new(Value::Neutral(Neutral::Const(id, args)))
+            }
+        }
         ConstKind::Builtin(_) => {
             if args.len() == def.arity {
                 reduce_builtin(g, id, &args)
@@ -538,6 +609,26 @@ fn eval_const(g: &Global, id: usize, args: Vec<Val>) -> Val {
             }
         }
     }
+}
+
+/// `Quot.lift α β r f h (Quot.mk α r a)` reduces to `f a`.
+fn reduce_quot_lift(g: &Global, args: &[Val]) -> Val {
+    let stuck = || Rc::new(Value::Neutral(Neutral::Const(g.quot_lift, args.to_vec())));
+    let Value::QuotMk(_, _, a) = &*args[5] else {
+        return stuck();
+    };
+    let f = args[3].clone();
+    apply(g, f, a.clone())
+}
+
+/// `Quot.ind α r m h (Quot.mk α r a)` reduces to `h a`.
+fn reduce_quot_ind(g: &Global, args: &[Val]) -> Val {
+    let stuck = || Rc::new(Value::Neutral(Neutral::Const(g.quot_ind, args.to_vec())));
+    let Value::QuotMk(_, _, a) = &*args[4] else {
+        return stuck();
+    };
+    let h = args[3].clone();
+    apply(g, h, a.clone())
 }
 
 /// Reduce an applied recursor when the scrutinee is a constructor value.
@@ -638,6 +729,17 @@ pub fn quote(g: &Global, depth: usize, v: &Val) -> RTerm {
             t_lam(quote(g, depth + 1, &body))
         }
         Value::Meta(i) => t_meta(*i),
+        Value::QuotType(a, r) => t_app(
+            t_app(t_const(g.quot_ty), quote(g, depth, a)),
+            quote(g, depth, r),
+        ),
+        Value::QuotMk(alpha, r, a) => t_app(
+            t_app(
+                t_app(t_const(g.quot_mk), quote(g, depth, alpha)),
+                quote(g, depth, r),
+            ),
+            quote(g, depth, a),
+        ),
         Value::Induct(id, params) => {
             let mut t = t_const(*id);
             for a in params {
@@ -736,6 +838,12 @@ pub fn conv(g: &Global, c: &mut ConvCtx, a: &Val, b: &Val) -> bool {
         (Value::Ctor(id1, i1, a1), Value::Ctor(id2, i2, a2)) => {
             id1 == id2 && i1 == i2 && a1.iter().zip(a2.iter()).all(|(a, b)| conv(g, c, a, b))
         }
+        (Value::QuotType(a1, r1), Value::QuotType(a2, r2)) => {
+            conv(g, c, a1, a2) && conv(g, c, r1, r2)
+        }
+        (Value::QuotMk(a1, r1, x1), Value::QuotMk(a2, r2, x2)) => {
+            conv(g, c, a1, a2) && conv(g, c, r1, r2) && conv(g, c, x1, x2)
+        }
         (Value::Neutral(n1), Value::Neutral(n2)) => conv_neutral(g, c, n1, n2),
         (Value::Meta(i), _) => solve_meta(g, c, *i, b),
         (_, Value::Meta(j)) => solve_meta(g, c, *j, a),
@@ -763,6 +871,10 @@ fn meta_occurs(i: usize, g: &Global, v: &Val) -> bool {
     match &**v {
         Value::Meta(j) => *j == i,
         Value::Sort(_) | Value::Nat(_) => false,
+        Value::QuotType(a, r) => meta_occurs(i, g, a) || meta_occurs(i, g, r),
+        Value::QuotMk(a, r, x) => {
+            meta_occurs(i, g, a) || meta_occurs(i, g, r) || meta_occurs(i, g, x)
+        }
         Value::Neutral(n) => meta_occurs_neutral(i, g, n),
         Value::Induct(_, params) => params.iter().any(|a| meta_occurs(i, g, a)),
         Value::Ctor(_, _, args) => args.iter().any(|a| meta_occurs(i, g, a)),
@@ -864,6 +976,23 @@ pub fn quote_abstract(
             ))
         }
         Value::Meta(i) => t_meta(*i),
+        Value::QuotType(a, r) => t_app(
+            t_app(
+                t_const(g.quot_ty),
+                quote_abstract(g, depth, a, target, target_level, found),
+            ),
+            quote_abstract(g, depth, r, target, target_level, found),
+        ),
+        Value::QuotMk(alpha, r, a) => t_app(
+            t_app(
+                t_app(
+                    t_const(g.quot_mk),
+                    quote_abstract(g, depth, alpha, target, target_level, found),
+                ),
+                quote_abstract(g, depth, r, target, target_level, found),
+            ),
+            quote_abstract(g, depth, a, target, target_level, found),
+        ),
         Value::Induct(id, params) => {
             let mut t = t_const(*id);
             for a in params {

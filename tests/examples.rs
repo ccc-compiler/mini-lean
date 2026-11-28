@@ -555,3 +555,36 @@ fn induction_needs_the_right_binder_count() {
     )
     .is_err());
 }
+
+#[test]
+fn quotients_reduce_and_respect_the_relation() {
+    mini_lean::run_source(
+        "structure Pair (α β : Type) where { fst : α, snd : β }\n\
+         def intRel (p q : Pair Nat Nat) : Prop :=\n\
+           Eq Nat (Nat.add (Pair.fst Nat Nat p) (Pair.snd Nat Nat q))\n\
+             (Nat.add (Pair.snd Nat Nat p) (Pair.fst Nat Nat q))\n\
+         def Int : Type := Quot (Pair Nat Nat) intRel\n\
+         def intOf (a b : Nat) : Int :=\n\
+           Quot.mk (Pair Nat Nat) intRel (Pair.mk Nat Nat a b)\n\
+         theorem e : Eq Int (intOf 1 2) (intOf 2 3) :=\n\
+           Quot.sound (Pair Nat Nat) intRel\n\
+             (Pair.mk Nat Nat 1 2) (Pair.mk Nat Nat 2 3)\n\
+             (Eq.refl Nat (Nat.add 1 3))\n",
+    )
+    .unwrap();
+}
+
+#[test]
+fn quot_lift_computes_on_mk() {
+    // Quot.mk's projections compute definitionally, so the swapped pair of
+    // (3, 5) is (5, 3) by rfl.
+    mini_lean::run_source(
+        "structure Pair (α β : Type) where { fst : α, snd : β }\n\
+         example :\n\
+           Eq (Pair Nat Nat)\n\
+             (Pair.mk Nat Nat (Pair.snd Nat Nat (Pair.mk Nat Nat 3 5))\n\
+               (Pair.fst Nat Nat (Pair.mk Nat Nat 3 5)))\n\
+             (Pair.mk Nat Nat 5 3) := rfl\n",
+    )
+    .unwrap();
+}

@@ -25,6 +25,10 @@ fn max_free_level(g: &Global, v: &Val, fresh: &mut usize) -> usize {
     match &**v {
         Value::Sort(_) | Value::Nat(_) => 0,
         Value::Meta(_) => 0,
+        Value::QuotType(a, r) => max_free_level(g, a, fresh).max(max_free_level(g, r, fresh)),
+        Value::QuotMk(a, r, x) => max_free_level(g, a, fresh)
+            .max(max_free_level(g, r, fresh))
+            .max(max_free_level(g, x, fresh)),
         Value::Induct(_, params) => params
             .iter()
             .map(|a| max_free_level(g, a, fresh))
@@ -98,6 +102,22 @@ fn pp(g: &Global, ctx: &mut Pp, v: &Val, prec: u8) -> String {
         Value::Sort(l) => format_sort(*l),
         Value::Nat(n) => n.to_string(),
         Value::Meta(i) => format!("?m{}", i),
+        Value::QuotType(a, r) => {
+            let mut s = "Quot".to_string();
+            s.push(' ');
+            s.push_str(&pp(g, ctx, a, 3));
+            s.push(' ');
+            s.push_str(&pp(g, ctx, r, 3));
+            s
+        }
+        Value::QuotMk(a, r, x) => {
+            let mut s = "Quot.mk".to_string();
+            for v in [a, r, x] {
+                s.push(' ');
+                s.push_str(&pp(g, ctx, v, 3));
+            }
+            s
+        }
         Value::Induct(id, params) => {
             let mut s = g.consts[*id].name.clone();
             for a in params {
@@ -192,6 +212,10 @@ fn occurs(g: &Global, v: &Val, level: usize, fresh: &mut usize) -> bool {
     match &**v {
         Value::Sort(_) | Value::Nat(_) => false,
         Value::Meta(_) => false,
+        Value::QuotType(a, r) => occurs(g, a, level, fresh) || occurs(g, r, level, fresh),
+        Value::QuotMk(a, r, x) => {
+            occurs(g, a, level, fresh) || occurs(g, r, level, fresh) || occurs(g, x, level, fresh)
+        }
         Value::Induct(_, params) => params.iter().any(|a| occurs(g, a, level, fresh)),
         Value::Ctor(_, _, args) => args.iter().any(|a| occurs(g, a, level, fresh)),
         Value::Neutral(n) => occurs_neutral(g, n, level, fresh),
