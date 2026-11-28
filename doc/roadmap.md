@@ -58,8 +58,8 @@ mathlib 級系統，需要依序補上什麼。
 3. **quotient type**
    用來建構 `Int`、`Rat`、`Real`（Cauchy 序列）、多項式環，並支援
    quotient soundness。
-4. **戰術擴充**：`apply` ✅、其餘尚缺：`have`、`calc`、`induction`、`cases`、
-   `simp`、`ring`、`linarith`（`cases` / `induction` 的 recursor 基礎已具備）。
+4. **戰術擴充**：`apply` ✅、`have` ✅、`induction` / `cases` ✅（編譯成
+   recursor，含歸納假設）；尚缺：`calc`、`simp`、`ring`、`linarith`。
 5. **從零建構分析**：極限與連續、`Real` 的完备性、導數、Riemann 積分，然後
    `examples/ftc.lean` 中的 `FTC_part1` 與 `deriv_sub_eq_zero_constant` 就能
    從公理降級為定理。

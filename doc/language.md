@@ -102,6 +102,9 @@ prelude 另有 `Eq.symm`、`Eq.trans`、`Eq.rec`。
 | `rw [← h]` | 反向重寫（以 `h` 的右端換成左端） |
 | `symm` | 把目標等式左右互換，再交給後續 tactic |
 | `apply e` | 以洞填入 `e` 的顯式參數，把結論與目標統一（`apply` 必須關閉目標） |
+| `have h : T := proof` | 在上下文中加入一個區域證明，繼續後續 tactic |
+| `induction x with \| ctor b… ih => t …` | 結構歸納：編譯成 recursor，每個建構子一個分支 |
+| `cases x with …` | 同 `induction`（語法別名，分支命名強調意圖） |
 
 `rw` 會把目標中**所有**與被重寫項定義相等（conversion）的子項換掉，並用
 `Eq.rec`（反向時用 `Eq.symm`）搬運證明。若 `rw` 之後沒有其他 tactic，且剩下
@@ -118,6 +121,11 @@ example (a b : Nat) (h : a = b) : b = a := by symm; exact h
 -- apply：以洞填入引數，結論與目標統一
 axiom add_zero_ax (n : Nat) : n + 0 = n
 example (m : Nat) : m + 0 = m := by apply add_zero_ax
+
+-- have：先存一個區域證明
+example (a b : Nat) (h1 : a = b) (h2 : b = a) : a = a := by
+  have h3 : a = b := h1;
+  exact Eq.trans _ _ _ _ h3 h2
 ```
 
 `rw` 找不到被重寫項時會報錯：
@@ -312,6 +320,35 @@ end M
 
 限制：欄位可依賴參數、區段變數與先前欄位；`eta` 仍以公理形式給出（它無法由
 `rfl` 得到）。
+
+### `induction` / `cases`
+
+`induction x with | ctor binders => tactics ...` 把目標中出現的 `x` 抽象成
+motive，編譯成該型別的 recursor；每個建構子一個分支，分支中可使用建構子的
+引數，遞迴建構子還會多一個歸納假設 `ih`（即 motive 作用在遞迴引數上）：
+
+```lean
+inductive Nat2 where {
+  zero : Nat2,
+  succ : Nat2 → Nat2
+}
+theorem pred_or (n : Nat2) :
+    Or (Eq Nat2 n Nat2.zero)
+       (Exists Nat2 (fun m => Eq Nat2 n (Nat2.succ m))) := by
+  induction n with
+  | zero =>
+    exact Or.inl (Eq Nat2 Nat2.zero Nat2.zero)
+      (Exists Nat2 (fun m => Eq Nat2 Nat2.zero (Nat2.succ m)))
+      (Eq.refl Nat2 Nat2.zero)
+  | succ m ih =>
+    exact Or.inr (Eq Nat2 (Nat2.succ m) Nat2.zero)
+      (Exists Nat2 (fun k => Eq Nat2 (Nat2.succ m) (Nat2.succ k)))
+      (Exists.intro Nat2 (fun k => Eq Nat2 (Nat2.succ m) (Nat2.succ k)) m
+        (Eq.refl Nat2 (Nat2.succ m)))
+```
+
+注意：分支中的命題必須以該建構子**實例化**（`n` 已被 motive 抽象掉）；每個
+建構子都要有分支，分支的名稱數量要符合「建構子引數 + 歸納假設」。
 
 ## 7. `match`（模式匹配）
 

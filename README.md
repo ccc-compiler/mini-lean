@@ -14,7 +14,7 @@ syntax:
   (`Eq.trans`), and rewriting (`rw`, including reverse `rw [← h]`)
 - implicit arguments (`{x : T}`) solved by unification, and `_` holes
 - a tiny tactic set behind `by`: `rfl`, `exact`, `assumption`, `rw [h1, h2]`,
-  `symm`, `apply`
+  `symm`, `apply`, `have`, and `induction`/`cases` compiled to recursors
 - `section` / `variable` blocks: declarations inside a section automatically
   take the section variables as parameters, and section lemmas apply those
   variables automatically
